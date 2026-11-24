@@ -14,6 +14,7 @@ npm run start     # Production server
 
 -   `MONGODB_URI`
 -   `SESSION_SECRET`
+-   `ADMIN_INITIAL_PASSWORD` — secure initial/reset password for the seeded admin (at least 12 characters; store in Replit Secrets)
 -   `SMTP2GO_API_KEY`
 -   `GOOGLE_CLIENT_ID`
 -   `APPLE_CLIENT_ID`
