@@ -12,41 +12,47 @@ async function hashPassword(password: string) {
 }
 
 export async function seed() {
-  // Remove old phone numbers if exist
-  await UserModel.deleteMany({ phone: "0532441566" });
-  await UserModel.deleteMany({ phone: "0552469643" });
-  await UserModel.deleteMany({ phone: "0567326086" });
-  await UserModel.deleteMany({ phone: "567326086" });
-  await UserModel.deleteMany({ phone: "567891011" });
-  
-  // Create عطور آر اف admin user
-  console.log("Seeding عطور آر اف admin user...");
-  const password = await hashPassword("123456");
-  await storage.createUser({
-    phone: "567891011",
-    password,
-    role: "admin",
-    name: "عطور آر اف",
-    username: "567891011",
-    email: "support@rfperfume.sa",
-    walletBalance: "0",
-    addresses: [],
-    permissions: [
-      "orders.view", "orders.edit", "orders.refund",
-      "products.view", "products.edit",
-      "customers.view", "wallet.adjust",
-      "reports.view", "staff.manage",
-      "pos.access", "settings.manage"
-    ],
-    loginType: "both",
-    isActive: true,
-    mustChangePassword: false,
-    loyaltyPoints: 0,
-    loyaltyTier: "bronze",
-    totalSpent: 0,
-    phoneDiscountEligible: false
-  });
-  console.log("Admin user created with phone 567891011 and password 123456");
+  const adminPhone = "567891011";
+  const adminInitialPassword = process.env.ADMIN_INITIAL_PASSWORD;
+  if (!adminInitialPassword || adminInitialPassword.length < 12) {
+    console.warn("[Seed] Admin bootstrap skipped; set ADMIN_INITIAL_PASSWORD to at least 12 characters.");
+  } else {
+    const password = await hashPassword(adminInitialPassword);
+    const existingAdmin = await UserModel.findOne({ phone: adminPhone });
+    if (existingAdmin) {
+      existingAdmin.password = password;
+      existingAdmin.role = "admin";
+      existingAdmin.isActive = true;
+      existingAdmin.mustChangePassword = false;
+      await existingAdmin.save();
+    } else {
+      await storage.createUser({
+        phone: adminPhone,
+        password,
+        role: "admin",
+        name: "عطور آر اف",
+        username: adminPhone,
+        email: "support@rfperfume.sa",
+        walletBalance: "0",
+        addresses: [],
+        permissions: [
+          "orders.view", "orders.edit", "orders.refund",
+          "products.view", "products.edit",
+          "customers.view", "wallet.adjust",
+          "reports.view", "staff.manage",
+          "pos.access", "settings.manage"
+        ],
+        loginType: "both",
+        isActive: true,
+        mustChangePassword: false,
+        loyaltyPoints: 0,
+        loyaltyTier: "bronze",
+        totalSpent: 0,
+        phoneDiscountEligible: false
+      });
+    }
+    console.log("[Seed] Admin account initialized from ADMIN_INITIAL_PASSWORD.");
+  }
 
   const defaultCategoryData: Record<string, { nameAr: string; image: string }> = {
     men:         { nameAr: "عطور رجالية",   image: "https://images.unsplash.com/photo-1594035910387-fea081e59fd0?w=400&h=500&fit=crop&auto=format" },
