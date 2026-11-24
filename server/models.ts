@@ -214,6 +214,7 @@ const orderSchema = new Schema<Order>(
 const categorySchema = new Schema<Category>(
   {
     name: { type: String, required: true },
+    nameEn: { type: String, default: "" },
     nameAr: { type: String },
     slug: { type: String, required: true, unique: true },
     image: { type: String },
@@ -236,6 +237,7 @@ const walletTransactionSchema = new Schema<WalletTransaction>(
     amount: { type: Number, required: true },
     type: { type: String, enum: ["deposit", "withdrawal", "payment", "refund"], required: true },
     description: { type: String, required: true },
+    orderId: { type: String, index: true },
   },
   { timestamps: true }
 );

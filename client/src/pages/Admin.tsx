@@ -2150,7 +2150,7 @@ const OrdersTable = memo(() => {
                               <p className="text-sm font-black text-[#2B2B60] font-mono tracking-wide" dir="ltr">{order.shipoxTrackingNumber}</p>
                               {order.shipoxServiceType && (
                                 <p className="text-[9px] text-slate-400 font-bold">
-                                  {{STANDARD:"شحنات الإرسال",RETURN:"شحنات الإرجاع",EXPRESS_SMSA:"خارج التغطية (سمسا)",EXPRESS_JT:"خارج التغطية (J&T)"}[order.shipoxServiceType] || order.shipoxServiceType}
+                                  {({ STANDARD: "شحنات الإرسال", RETURN: "شحنات الإرجاع", EXPRESS_SMSA: "خارج التغطية (سمسا)", EXPRESS_JT: "خارج التغطية (J&T)" } as Record<string, string>)[order.shipoxServiceType] || order.shipoxServiceType}
                                 </p>
                               )}
                             </div>
@@ -4560,7 +4560,7 @@ const AdminAuditLogs = () => {
 
 const AdminBranchInventory = () => {
   const { toast } = useToast();
-  const { products = [] } = useProducts();
+  const { data: products = [] } = useProducts();
   const { data: branches = [] } = useQuery<any[]>({ queryKey: ["/api/admin/branches"] });
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>("");

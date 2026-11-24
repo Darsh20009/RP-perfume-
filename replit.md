@@ -15,6 +15,7 @@ npm run start     # Production server
 -   `MONGODB_URI`
 -   `SESSION_SECRET`
 -   `ADMIN_INITIAL_PASSWORD` — secure initial/reset password for the seeded admin (at least 12 characters; store in Replit Secrets)
+-   `OBJECT_STORAGE_BUCKET` — Replit App Storage bucket ID for persistent uploads
 -   `SMTP2GO_API_KEY`
 -   `GOOGLE_CLIENT_ID`
 -   `APPLE_CLIENT_ID`
@@ -40,6 +41,12 @@ npm run start     # Production server
 -   **Authentication:** Passport.js (local, Google OAuth, Apple Sign-In), express-session
 -   **Validation:** _Populate as you build_
 -   **Build Tool:** Vite
+
+## Persistent image uploads
+
+- Create an App Storage bucket from **Tools → App Storage** and save its bucket ID as `OBJECT_STORAGE_BUCKET`.
+- Existing images can be copied with `npm run uploads:migrate`. The command preserves local files and skips images already present in the bucket.
+- Uploads in Replit require App Storage; the app returns an error instead of silently saving new images to temporary disk.
 
 ## Where things live
 

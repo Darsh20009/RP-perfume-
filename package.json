@@ -7,7 +7,8 @@
     "dev": "NODE_ENV=development node_modules/.bin/tsx server/index.ts",
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.js",
-    "check": "tsc"
+    "check": "tsc",
+    "uploads:migrate": "tsx script/migrate-uploads.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

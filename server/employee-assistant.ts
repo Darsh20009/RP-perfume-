@@ -295,7 +295,7 @@ async function execTool(name: string, args: any, _user: any): Promise<any> {
         const byStatus: Record<string, number> = {};
         for (const o of orders as any[]) byStatus[o.status] = (byStatus[o.status] || 0) + 1;
         const productsCount = await ProductModel.countDocuments();
-        const customersCount = await UserModel.countDocuments({ role: { $in: ["customer", null, undefined] } });
+        const customersCount = await UserModel.countDocuments({ role: "customer" });
         return {
           ok: true,
           periodDays: days,

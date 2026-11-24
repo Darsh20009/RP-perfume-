@@ -57,8 +57,20 @@ export const insertUserSchema = z.object({
   })).default([]),
 });
 
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = InsertUser & { _id: string; id: string; createdAt: Date; __v?: number };
+export type InsertUser = z.input<typeof insertUserSchema>;
+export type User = z.infer<typeof insertUserSchema> & {
+  _id: string;
+  id: string;
+  createdAt: Date;
+  __v?: number;
+  activationToken?: string;
+  activationExpires?: Date;
+  passwordResetCode?: string;
+  passwordResetCodeExpires?: Date;
+  passwordResetToken?: string;
+  passwordResetTokenExpires?: Date;
+  passwordResetAttempts?: number;
+};
 
 // Cash Shift Schema
 export const insertCashShiftSchema = z.object({
@@ -162,18 +174,24 @@ export const insertProductSchema = z.object({
   })).default([]),
 });
 
-export type InsertProduct = z.infer<typeof insertProductSchema>;
-export type Product = InsertProduct & { _id: string; id: string; createdAt: Date; vendorId?: string | null; updatedAt?: Date };
+export type InsertProduct = z.input<typeof insertProductSchema>;
+export type Product = z.infer<typeof insertProductSchema> & { _id: string; id: string; createdAt: Date; vendorId?: string | null; updatedAt?: Date; aiNotes?: string };
 
 // Category Schema
 export const insertCategorySchema = z.object({
   name: z.string().min(1),
+  nameEn: z.string().optional().default(""),
   nameAr: z.string().optional(),
   slug: z.string().min(1),
   image: z.string().optional(),
   description: z.string().optional(),
   parentId: z.string().optional().nullable(),
   sortOrder: z.number().optional().default(0),
+  asPage: z.boolean().optional().default(false),
+  showInNav: z.boolean().optional().default(false),
+  pageHero: z.string().optional().default(""),
+  pageContentAr: z.string().optional().default(""),
+  pageContentEn: z.string().optional().default(""),
 });
 
 export type InsertCategory = z.infer<typeof insertCategorySchema>;
@@ -254,6 +272,23 @@ export type Order = InsertOrder & {
     assignedAt?: Date;
   };
   statusHistory?: Array<{ status: string; at?: Date; note?: string }>;
+  paymentTransactionId?: string;
+  paidNotificationsSent?: boolean;
+  paymobOrderId?: string;
+  tamaraOrderId?: string;
+  installments?: number;
+  storageStationOrderId?: number | null;
+  storageStationOrderNumber?: string | null;
+  storageStationStatus?: string | null;
+  storageStationSentAt?: Date | null;
+  storageStationError?: string | null;
+  shipoxOrderId?: string | null;
+  shipoxOrderNumber?: string | null;
+  shipoxTrackingNumber?: string | null;
+  shipoxStatus?: string | null;
+  shipoxServiceType?: string | null;
+  shipoxCreatedAt?: Date | null;
+  shipoxError?: string | null;
 };
 
 // Wallet Transaction Schema
@@ -264,6 +299,7 @@ export const insertWalletTransactionSchema = z.object({
   description: z.string(),
   reference: z.string().optional(),
   status: z.string().optional(),
+  orderId: z.string().optional(),
   createdAt: z.date().optional(),
 });
 
@@ -340,13 +376,18 @@ export type StockTransfer = InsertStockTransfer & { _id: string; id: string; cre
 // Shipping Company Schema
 export const insertShippingCompanySchema = z.object({
   name: z.string().min(1, "اسم شركة الشحن مطلوب"),
+  nameEn: z.string().optional().default(""),
+  logo: z.string().optional().default(""),
   price: z.number().min(0, "السعر يجب أن يكون موجباً"),
   estimatedDays: z.number().min(1, "عدد الأيام المتوقعة مطلوب"),
   isActive: z.boolean().default(true),
   storageXCode: z.string().optional(),
+  freeShippingThreshold: z.number().optional().default(0),
+  trackingUrlTemplate: z.string().optional().default(""),
+  supportPhone: z.string().optional().default(""),
 });
 
-export type InsertShippingCompany = z.infer<typeof insertShippingCompanySchema>;
+export type InsertShippingCompany = z.input<typeof insertShippingCompanySchema>;
 export type ShippingCompany = InsertShippingCompany & { _id: string; id: string; createdAt: Date };
 
 // Invoice Schema

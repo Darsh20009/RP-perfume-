@@ -25,7 +25,7 @@ async function buildSystemContext(): Promise<string> {
       OrderModel.countDocuments(),
       UserModel.countDocuments({ role: "customer" }),
     ]);
-    const pending = await OrderModel.countDocuments({ status: "pending" });
+    const pending = await OrderModel.countDocuments({ status: "pending_payment" });
     const rev = await OrderModel.aggregate([
       { $match: { status: { $in: ["delivered", "completed"] } } },
       { $group: { _id: null, t: { $sum: "$total" } } },

@@ -651,7 +651,10 @@ ${allUrls.map(u => `  <url>
         results.push({ url: r.url, storage: r.storage, bytes: r.bytes });
       } catch (e: any) {
         console.error("[upload] persist failed:", e?.message);
-        results.push({ url: `/uploads/${f.filename}`, storage: "local" });
+          try { fs.unlinkSync(f.path); } catch {}
+          return res.status(503).json({
+            message: "تعذّر حفظ الصورة في التخزين الدائم. أعد المحاولة بعد تفعيل App Storage.",
+          });
       }
     }
     // Backward-compat: also expose .url (first file) for legacy single-file callers
@@ -1181,7 +1184,7 @@ ${allUrls.map(u => `  <url>
           if (calc.savings > 0) {
             bundleApplications = calc.applications;
             // Reduce the order total by the calculated bundle savings
-            parsed.data.total = Math.max(0, Number(parsed.data.total) - calc.savings);
+            parsed.data.total = String(Math.max(0, Number(parsed.data.total) - calc.savings));
             (parsed.data as any).bundleDiscount = calc.savings;
             (parsed.data as any).bundleApplications = calc.applications;
           }
@@ -1364,7 +1367,7 @@ ${allUrls.map(u => `  <url>
       });
 
       // Invalidate product cache so updated stock is visible immediately
-      try { invalidateTags(["products"]); } catch {}
+      try { invalidateTags("products"); } catch {}
 
       res.status(201).json(order);
     } catch (err: any) {
@@ -2107,7 +2110,7 @@ ${allUrls.map(u => `  <url>
   app.get("/api/admin/branches/:id/managers", checkPermission("settings.manage"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
-      const all = await storage.getAllUsers();
+      const all = await storage.getUsers();
       const list = (all || []).filter((u: any) => u.branchId === req.params.id && u.role !== "customer");
       res.json(list.map((u: any) => ({
         id: u.id, name: u.name, phone: u.phone, role: u.role, isActive: u.isActive,
@@ -4177,17 +4180,19 @@ ${allUrls.map(u => `  <url>
 
       // On successful Tamara approval, mark the order paid + flip pending_payment → new
       // and fire the deferred customer/admin notifications, email, invoice.
-      if (result.success && result.orderId) {
+      const paidOrderId = result.orderId;
+      if (result.success && paidOrderId) {
+        const orderId = String(paidOrderId);
         try {
-          await storage.updateOrder(result.orderId, {
+          await storage.updateOrder(orderId, {
             paymentStatus: "paid",
             paymentTransactionId: result.transactionId,
           } as any);
-          const ord = await storage.getOrder(result.orderId);
-          if (ord && ord.status === "pending_payment") {
-            await storage.updateOrderStatus(result.orderId, "new" as any);
+          const ord = await storage.getOrder(orderId);
+          if (ord?.status === "pending_payment") {
+            await storage.updateOrderStatus(orderId, "new");
           }
-          await dispatchOrderPaidSideEffects(String(result.orderId));
+          await dispatchOrderPaidSideEffects(orderId);
         } catch (e: any) {
           console.error("[Tamara confirm] post-payment side-effects error:", e?.message);
         }
@@ -5931,7 +5936,7 @@ ${allUrls.map(u => `  <url>
   // ─── Admin: Staff (alias for users with staff roles) ──────
   app.get("/api/admin/staff", checkPermission("staff.manage"), async (_req, res) => {
     try {
-      const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
+      const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"] as const;
       const staff = await UserModel.find({ role: { $in: staffRoles } }).select("-password").sort({ createdAt: -1 }).lean();
       res.json(staff);
     } catch (err: any) {
@@ -6642,8 +6647,9 @@ ${allUrls.map(u => `  <url>
 
       const { groqChatFor } = await import("./groq");
       const result = await groqChatFor(
+        "employee",
         [{ role: "system", content: systemPrompt }, { role: "user", content: userMsg }],
-        1500, "employee"
+        1500
       );
       res.json({ ok: true, text: result });
     } catch (err: any) {
@@ -6669,18 +6675,20 @@ ${allUrls.map(u => `  <url>
 
       const [summary, repliesRaw] = await Promise.all([
         groqChatFor(
+          "employee",
           [
             { role: "system", content: systemPrompt },
             { role: "user", content: `لخّص الرسالة التالية في جملتين أو ثلاث موجزة بالعربية:\n\n${contextHeader}\n\n${body}` },
           ],
-          300, "employee"
+          300
         ),
         groqChatFor(
+          "employee",
           [
             { role: "system", content: systemPrompt },
             { role: "user", content: `اقترح 3 ردود قصيرة ومناسبة على هذه الرسالة. أعدها كقائمة، كل رد في سطر يبدأ بـ -\n\n${contextHeader}\n\n${body}` },
           ],
-          400, "employee"
+          400
         ),
       ]);
 

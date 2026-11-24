@@ -88,6 +88,13 @@ const emptyStaff: InsertUser = {
   branchId: "",
   loginType: "dashboard",
   isActive: true,
+  mustChangePassword: false,
+  loyaltyPoints: 0,
+  loyaltyTier: "bronze",
+  totalSpent: 0,
+  phoneDiscountEligible: false,
+  walletBalance: "0",
+  addresses: [],
 };
 
 function StatTile({ icon: Icon, label, value, accent = "text-[#2B2B60]" }: { icon: any; label: string; value: number | string; accent?: string }) {

@@ -92,7 +92,7 @@ export function invalidateTags(...tags: string[]) {
   const tagSet = new Set(tags);
   let removed = 0;
   for (const [k, v] of STORE.entries()) {
-    if (v.tags.some(t => tagSet.has(t))) {
+    if (v.tags.some((t: string) => tagSet.has(t))) {
       STORE.delete(k);
       removed++;
     }

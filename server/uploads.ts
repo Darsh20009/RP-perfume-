@@ -24,21 +24,24 @@ const BUCKET = process.env.OBJECT_STORAGE_BUCKET || process.env.REPLIT_OBJECT_ST
 let bucketPromise: Promise<any> | null = null;
 
 function getBucket(): Promise<any> {
-  if (!BUCKET) return Promise.resolve(null);
   if (bucketPromise) return bucketPromise;
   bucketPromise = (async () => {
     try {
       const mod: any = await import("@replit/object-storage");
       const Client = mod.Client || mod.default?.Client;
-      const client = new Client({ bucketId: BUCKET });
-      console.log(`[uploads] Object Storage enabled (bucket: ${BUCKET})`);
+      const client = new Client(BUCKET ? { bucketId: BUCKET } : undefined);
+      console.log(`[uploads] App Storage client initialized (${BUCKET ? "configured bucket" : "default bucket"})`);
       return client;
     } catch (e: any) {
-      console.warn(`[uploads] Object Storage unavailable, falling back to local disk: ${e?.message}`);
+      console.warn(`[uploads] App Storage unavailable: ${e?.message}`);
       return null;
     }
   })();
   return bucketPromise;
+}
+
+function requiresPersistentStorage() {
+  return process.env.NODE_ENV === "production" || Boolean(process.env.REPL_ID);
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -51,7 +54,7 @@ function mimeFor(name: string): string {
 }
 
 export function getLocalUploadsDir() { return LOCAL_DIR; }
-export function isCloudMode() { return !!BUCKET; }
+export function isCloudMode() { return !!BUCKET || requiresPersistentStorage(); }
 
 export interface UploadResult {
   filename: string;
@@ -64,19 +67,25 @@ export interface UploadResult {
 export async function persistUpload(localPath: string, filename: string): Promise<UploadResult> {
   const stats = fs.statSync(localPath);
   const bucket = await getBucket();
-  if (bucket) {
-    try {
-      const buf = fs.readFileSync(localPath);
-      await bucket.uploadFromBytes(filename, buf);
-      // Cloud-stored — remove the temp local copy
-      try { fs.unlinkSync(localPath); } catch {}
-      return { filename, url: `/uploads/${filename}`, storage: "cloud", bytes: stats.size };
-    } catch (e: any) {
-      console.error(`[uploads] cloud put failed (${filename}), keeping local copy:`, e?.message);
-    }
+  if (!bucket) {
+    if (requiresPersistentStorage()) throw new Error("Replit App Storage is not available");
+    return { filename, url: `/uploads/${filename}`, storage: "local", bytes: stats.size };
   }
-  // Local mode (or cloud failure) — file already saved by multer to LOCAL_DIR
-  return { filename, url: `/uploads/${filename}`, storage: "local", bytes: stats.size };
+
+  try {
+    const buf = fs.readFileSync(localPath);
+    const result = await bucket.uploadFromBytes(filename, buf);
+    if (!result?.ok) {
+      throw new Error(result?.error?.message || "App Storage rejected the upload");
+    }
+    // Delete the local temporary file only after App Storage confirms success.
+    try { fs.unlinkSync(localPath); } catch {}
+    return { filename, url: `/uploads/${filename}`, storage: "cloud", bytes: stats.size };
+  } catch (e: any) {
+    if (requiresPersistentStorage()) throw e;
+    console.error(`[uploads] App Storage upload failed (${filename}), keeping local copy:`, e?.message);
+    return { filename, url: `/uploads/${filename}`, storage: "local", bytes: stats.size };
+  }
 }
 
 /** Express handler that serves /uploads/:key from cloud (if enabled) else from disk.
@@ -105,15 +114,20 @@ export async function serveUpload(req: Request, res: Response) {
 
   try {
     const result = await bucket.downloadAsBytes(key);
-    const buf = Array.isArray(result) ? result[0] : result?.value || result;
+    if (!result?.ok) {
+      if (result?.error?.statusCode === 404) return res.sendStatus(404);
+      console.error(`[uploads] App Storage download failed for ${key}:`, result?.error?.message);
+      return res.sendStatus(502);
+    }
+    const [buf] = result.value;
     if (!buf) return res.sendStatus(404);
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     res.setHeader("Content-Type", mimeFor(key));
     res.setHeader("X-Content-Type-Options", "nosniff");
-    return res.end(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+    return res.end(buf);
   } catch (e: any) {
-    console.error(`[uploads] cloud get failed for ${key}:`, e?.message);
-    return res.sendStatus(404);
+    console.error(`[uploads] App Storage download failed for ${key}:`, e?.message);
+    return res.sendStatus(502);
   }
 }
 

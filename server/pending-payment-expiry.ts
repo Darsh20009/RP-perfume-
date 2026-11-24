@@ -18,7 +18,7 @@ import { fireNotify, fireNotifyAdmins } from "./notifications";
 
 const EXPIRE_AFTER_MS = 30 * 60 * 1000; // 30 minutes
 const TICK_MS = 5 * 60 * 1000; // every 5 minutes
-const GATEWAY_METHODS = ["tap", "apple_pay", "tabby", "tamara", "paymob"];
+const GATEWAY_METHODS = ["tap", "apple_pay", "tabby", "tamara", "card", "stc_pay"] as const;
 
 async function tick() {
   try {
