@@ -15,7 +15,6 @@ npm run start     # Production server
 -   `MONGODB_URI`
 -   `SESSION_SECRET`
 -   `ADMIN_INITIAL_PASSWORD` — secure initial/reset password for the seeded admin (at least 12 characters; store in Replit Secrets)
--   `OBJECT_STORAGE_BUCKET` — Replit App Storage bucket ID for persistent uploads
 -   `SMTP2GO_API_KEY`
 -   `GOOGLE_CLIENT_ID`
 -   `APPLE_CLIENT_ID`
@@ -44,9 +43,9 @@ npm run start     # Production server
 
 ## Persistent image uploads
 
-- Create an App Storage bucket from **Tools → App Storage** and save its bucket ID as `OBJECT_STORAGE_BUCKET`.
-- Existing images can be copied with `npm run uploads:migrate`. The command preserves local files and skips images already present in the bucket.
-- Uploads in Replit require App Storage; the app returns an error instead of silently saving new images to temporary disk.
+- Images are stored in MongoDB GridFS (`appImages`) so their `/uploads/<filename>` URLs continue working after app updates.
+- Existing images can be copied with `npm run uploads:migrate`. The command preserves local files and skips images already present in MongoDB.
+- In Replit, an upload fails clearly if MongoDB cannot confirm it was stored; it is not reported as successful from temporary disk.
 
 ## Where things live
 

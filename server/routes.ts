@@ -651,10 +651,10 @@ ${allUrls.map(u => `  <url>
         results.push({ url: r.url, storage: r.storage, bytes: r.bytes });
       } catch (e: any) {
         console.error("[upload] persist failed:", e?.message);
-          try { fs.unlinkSync(f.path); } catch {}
-          return res.status(503).json({
-            message: "تعذّر حفظ الصورة في التخزين الدائم. أعد المحاولة بعد تفعيل App Storage.",
-          });
+        try { fs.unlinkSync(f.path); } catch {}
+        return res.status(503).json({
+          message: "تعذّر حفظ الصورة في قاعدة البيانات. أعد المحاولة بعد التأكد من اتصال قاعدة البيانات.",
+        });
       }
     }
     // Backward-compat: also expose .url (first file) for legacy single-file callers

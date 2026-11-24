@@ -1,47 +1,26 @@
 /**
- * File upload abstraction.
- *
- * • If `OBJECT_STORAGE_BUCKET` env is set AND `@replit/object-storage` is
- *   installed → uploads go to Replit Object Storage (durable, scales horizontally,
- *   survives container restarts/deploys).
- * • Otherwise → falls back to local disk (`/uploads`) so dev works out of the box.
- *
- * Both modes return a public URL of the form `/uploads/<filename>` so frontend
- * code is identical. In cloud mode, Express transparently streams the file
- * from the bucket via the same `/uploads/:key` route.
+ * Uploaded files are stored in MongoDB GridFS so they survive app updates.
+ * Local disk remains a fallback only for standalone development without a
+ * connected MongoDB instance. Both modes keep the `/uploads/<filename>` URL.
  */
 
 import fs from "fs";
 import path from "path";
+import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import type { Request, Response } from "express";
+import mongoose from "mongoose";
 
 const LOCAL_DIR = path.join(process.cwd(), "uploads");
 if (!fs.existsSync(LOCAL_DIR)) fs.mkdirSync(LOCAL_DIR, { recursive: true });
+const GRIDFS_BUCKET_NAME = "appImages";
 
-const BUCKET = process.env.OBJECT_STORAGE_BUCKET || process.env.REPLIT_OBJECT_STORAGE_BUCKET || "";
-
-// Shared promise prevents duplicate Client instances under concurrent first-hits
-let bucketPromise: Promise<any> | null = null;
-
-function getBucket(): Promise<any> {
-  if (bucketPromise) return bucketPromise;
-  bucketPromise = (async () => {
-    try {
-      const mod: any = await import("@replit/object-storage");
-      const Client = mod.Client || mod.default?.Client;
-      const client = new Client(BUCKET ? { bucketId: BUCKET } : undefined);
-      console.log(`[uploads] App Storage client initialized (${BUCKET ? "configured bucket" : "default bucket"})`);
-      return client;
-    } catch (e: any) {
-      console.warn(`[uploads] App Storage unavailable: ${e?.message}`);
-      return null;
-    }
-  })();
-  return bucketPromise;
-}
-
-function requiresPersistentStorage() {
-  return process.env.NODE_ENV === "production" || Boolean(process.env.REPL_ID);
+function getImageBucket() {
+  const db = mongoose.connection.db;
+  if (mongoose.connection.readyState !== 1 || !db) {
+    throw new Error("MongoDB must be connected before storing or serving images");
+  }
+  return new mongoose.mongo.GridFSBucket(db, { bucketName: GRIDFS_BUCKET_NAME });
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -54,41 +33,34 @@ function mimeFor(name: string): string {
 }
 
 export function getLocalUploadsDir() { return LOCAL_DIR; }
-export function isCloudMode() { return !!BUCKET || requiresPersistentStorage(); }
+export function isCloudMode() { return mongoose.connection.readyState === 1; }
 
 export interface UploadResult {
   filename: string;
   url: string;
-  storage: "cloud" | "local";
+  storage: "mongodb" | "local";
   bytes: number;
 }
 
-/** Persist a file (already on local disk via multer) into the active backend. */
+/** Persist a Multer temporary file in MongoDB GridFS before removing its local copy. */
 export async function persistUpload(localPath: string, filename: string): Promise<UploadResult> {
   const stats = fs.statSync(localPath);
-  const bucket = await getBucket();
-  if (!bucket) {
-    if (requiresPersistentStorage()) throw new Error("Replit App Storage is not available");
-    return { filename, url: `/uploads/${filename}`, storage: "local", bytes: stats.size };
-  }
-
   try {
-    const buf = fs.readFileSync(localPath);
-    const result = await bucket.uploadFromBytes(filename, buf);
-    if (!result?.ok) {
-      throw new Error(result?.error?.message || "App Storage rejected the upload");
-    }
-    // Delete the local temporary file only after App Storage confirms success.
+    const bucket = getImageBucket();
+    const uploadStream = bucket.openUploadStream(filename, {
+      metadata: { contentType: mimeFor(filename) },
+    });
+    await pipeline(createReadStream(localPath), uploadStream);
     try { fs.unlinkSync(localPath); } catch {}
-    return { filename, url: `/uploads/${filename}`, storage: "cloud", bytes: stats.size };
+    return { filename, url: `/uploads/${filename}`, storage: "mongodb", bytes: stats.size };
   } catch (e: any) {
-    if (requiresPersistentStorage()) throw e;
-    console.error(`[uploads] App Storage upload failed (${filename}), keeping local copy:`, e?.message);
+    if (process.env.NODE_ENV === "production" || process.env.REPL_ID) throw e;
+    console.error(`[uploads] MongoDB upload failed (${filename}), keeping local copy:`, e?.message);
     return { filename, url: `/uploads/${filename}`, storage: "local", bytes: stats.size };
   }
 }
 
-/** Express handler that serves /uploads/:key from cloud (if enabled) else from disk.
+/** Express handler that serves /uploads/:key from MongoDB GridFS or local disk.
  *  Uses path.basename to strip any traversal attempts (../ or %2e%2e/), and verifies
  *  the resolved local path stays inside LOCAL_DIR before serving. */
 export async function serveUpload(req: Request, res: Response) {
@@ -109,24 +81,23 @@ export async function serveUpload(req: Request, res: Response) {
     return res.sendFile(resolved);
   }
 
-  const bucket = await getBucket();
-  if (!bucket) return res.sendStatus(404);
-
   try {
-    const result = await bucket.downloadAsBytes(key);
-    if (!result?.ok) {
-      if (result?.error?.statusCode === 404) return res.sendStatus(404);
-      console.error(`[uploads] App Storage download failed for ${key}:`, result?.error?.message);
-      return res.sendStatus(502);
-    }
-    const [buf] = result.value;
-    if (!buf) return res.sendStatus(404);
+    const bucket = getImageBucket();
+    const [file] = await bucket.find({ filename: key }).sort({ uploadDate: -1 }).limit(1).toArray();
+    if (!file) return res.sendStatus(404);
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-    res.setHeader("Content-Type", mimeFor(key));
+    res.setHeader("Content-Type", file.metadata?.contentType || mimeFor(key));
     res.setHeader("X-Content-Type-Options", "nosniff");
-    return res.end(buf);
+    res.setHeader("Content-Length", file.length);
+    const stream = bucket.openDownloadStream(file._id);
+    stream.on("error", (e: any) => {
+      console.error(`[uploads] MongoDB image read failed for ${key}:`, e?.message);
+      if (!res.headersSent) res.sendStatus(502);
+      else res.destroy(e);
+    });
+    return stream.pipe(res);
   } catch (e: any) {
-    console.error(`[uploads] App Storage download failed for ${key}:`, e?.message);
+    console.error(`[uploads] MongoDB image read failed for ${key}:`, e?.message);
     return res.sendStatus(502);
   }
 }
@@ -136,7 +107,15 @@ export async function deleteUpload(filename: string): Promise<boolean> {
   let ok = false;
   const localPath = path.join(LOCAL_DIR, filename);
   if (fs.existsSync(localPath)) { try { fs.unlinkSync(localPath); ok = true; } catch {} }
-  const bucket = await getBucket();
-  if (bucket) { try { await bucket.delete(filename); ok = true; } catch {} }
+  try {
+    const bucket = getImageBucket();
+    const files = await bucket.find({ filename }).toArray();
+    for (const file of files) {
+      await bucket.delete(file._id);
+      ok = true;
+    }
+  } catch (e: any) {
+    console.error(`[uploads] MongoDB image delete failed for ${filename}:`, e?.message);
+  }
   return ok;
 }
