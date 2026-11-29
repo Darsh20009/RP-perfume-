@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm ci --include=dev \
+RUN npm ci --include=dev --no-audit --no-fund --progress=false \
     && test -x node_modules/.bin/tsx \
     && node_modules/.bin/tsx --version
 
