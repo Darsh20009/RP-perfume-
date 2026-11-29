@@ -1,0 +1,1 @@
+- [Admin password recovery](admin-password-recovery.md) — The user confirmed updating the Replit secret and restarting restores access without exposing the password.
