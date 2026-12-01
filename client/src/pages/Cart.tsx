@@ -58,7 +58,7 @@ export default function Cart() {
   const applyCouponMutation = useMutation({
     mutationFn: async (code: string) => {
       setLoading(true);
-      const res = await fetch(`/api/coupons/${code}`);
+      const res = await fetch(`/api/coupons/${encodeURIComponent(code)}`);
       if (!res.ok) throw new Error(t('invalidCode'));
       return res.json();
     },

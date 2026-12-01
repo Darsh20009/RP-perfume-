@@ -295,8 +295,9 @@ export class MongoDBStorage implements IStorage {
   }
 
   async getCouponByCode(code: string): Promise<Coupon | undefined> {
+    const escapedCode = code.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const coupon = await CouponModel.findOne({ 
-      code: { $regex: new RegExp(`^${code}$`, 'i') }, 
+      code: { $regex: new RegExp(`^${escapedCode}$`, 'i') }, 
       isActive: true 
     }).lean();
     

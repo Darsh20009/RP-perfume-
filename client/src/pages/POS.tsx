@@ -74,7 +74,7 @@ export default function POS() {
     queryKey: ["/api/admin/users/by-phone", customerPhone],
     enabled: customerPhone.length === 9 || customerPhone.length === 10,
     queryFn: async () => {
-      const res = await fetch(`/api/admin/users/by-phone/${customerPhone}`);
+      const res = await fetch(`/api/admin/users/by-phone/${customerPhone}`, { credentials: "include" });
       if (!res.ok) return null;
       return res.json();
     }

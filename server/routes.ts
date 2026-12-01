@@ -462,18 +462,23 @@ export async function registerRoutes(
     }
   });
 
-  // Get user by phone — requires authentication (admin/staff only)
+  // Auth setup
+  setupAuth(app);
+
+  // POS customer lookup must be registered after session and Passport middleware.
   app.get("/api/admin/users/by-phone/:phone", async (req, res) => {
     try {
       if (!req.isAuthenticated()) return res.sendStatus(401);
       const reqUser = req.user as any;
-      const isStaffUser = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"].includes(reqUser?.role);
-      if (!isStaffUser) return res.sendStatus(403);
+      const canUsePos = reqUser?.role === "admin" || reqUser?.permissions?.includes("pos.access");
+      if (!canUsePos) return res.sendStatus(403);
 
-      const { phone } = req.params;
-      let cleanPhone = phone.replace(/\D/g, "");
+      let cleanPhone = req.params.phone.replace(/\D/g, "");
       if (cleanPhone.startsWith("966")) cleanPhone = cleanPhone.substring(3);
       if (cleanPhone.startsWith("0")) cleanPhone = cleanPhone.substring(1);
+      if (cleanPhone.length < 8 || cleanPhone.length > 10) {
+        return res.status(400).json({ message: "رقم الهاتف غير صحيح" });
+      }
 
       const user = await UserModel.findOne({
         $or: [
@@ -484,24 +489,27 @@ export async function registerRoutes(
           { phone: "966" + cleanPhone },
           { phone: new RegExp(cleanPhone + "$") }
         ]
-      }).lean();
+      }).select("name phone role isActive loyaltyPoints phoneDiscountEligible walletBalance").lean();
 
-      if (!user) return res.status(404).send("User not found");
+      if (!user || user.role !== "customer" || (user as any).isActive === false) {
+        return res.status(404).send("User not found");
+      }
 
       res.json({
         id: (user as any)._id?.toString() || (user as any).id,
         role: user.role,
         isActive: (user as any).isActive,
-        name: user.name
+        name: user.name,
+        phone: (user as any).phone,
+        loyaltyPoints: (user as any).loyaltyPoints || 0,
+        phoneDiscountEligible: (user as any).phoneDiscountEligible || false,
+        walletBalance: (user as any).walletBalance || "0",
       });
     } catch (err) {
       console.error(`[API] Error in by-phone:`, err);
       res.status(500).send("Internal server error");
     }
   });
-
-  // Auth setup
-  setupAuth(app);
 
   // AI Employee Assistant — must be registered AFTER setupAuth so req.isAuthenticated() exists
   registerEmployeeAssistant(app);
@@ -2425,13 +2433,39 @@ ${allUrls.map(u => `  <url>
   });
 
   // Coupons
-  app.get("/api/coupons", async (_req, res) => {
+  app.get("/api/coupons", checkPermission("settings.manage"), async (_req, res) => {
     try {
       const coupons = await storage.getCoupons();
       res.json(coupons);
     } catch (err: any) {
       console.error("[API] coupons.list error:", err?.message);
       res.json([]);
+    }
+  });
+
+  app.get("/api/coupons/:code", couponLimiter, async (req, res) => {
+    try {
+      const code = String(req.params.code || "").trim();
+      if (!code || code.length > 64) {
+        return res.status(400).json({ message: "رمز الكوبون غير صحيح" });
+      }
+
+      const coupon = await storage.getCouponByCode(code);
+      if (!coupon) return res.status(404).json({ message: "الكوبون غير صالح أو منتهي" });
+
+      res.json({
+        code: coupon.code,
+        type: coupon.type,
+        value: coupon.value,
+        maxCashback: coupon.maxCashback,
+        description: coupon.description,
+        minOrderAmount: coupon.minOrderAmount,
+        targetCategoryIds: coupon.targetCategoryIds,
+        targetProductIds: coupon.targetProductIds,
+      });
+    } catch (err: any) {
+      console.error("[API] coupons.lookup error:", err?.message);
+      res.status(500).json({ message: "تعذر التحقق من الكوبون" });
     }
   });
 
