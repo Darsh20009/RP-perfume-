@@ -13,8 +13,9 @@
  * This prevents the "ghost order" problem where a user opens the gateway,
  * closes it without paying, and the order sits forever locking inventory.
  */
-import { OrderModel, ProductModel, UserModel, WalletTransactionModel } from "./models";
+import { OrderModel, ProductModel, BranchStockModel, UserModel, WalletTransactionModel } from "./models";
 import { fireNotify, fireNotifyAdmins } from "./notifications";
+import { storage } from "./storage";
 
 const EXPIRE_AFTER_MS = 30 * 60 * 1000; // 30 minutes
 const TICK_MS = 5 * 60 * 1000; // every 5 minutes
@@ -40,7 +41,7 @@ async function tick() {
         // This prevents racing with a webhook that confirms payment in the
         // same window the worker is processing.
         const updated = await OrderModel.findOneAndUpdate(
-          { _id: (order as any)._id, status: "pending_payment" },
+          { _id: (order as any)._id, status: "pending_payment", paymentStatus: { $ne: "paid" } },
           {
             $set: {
               status: "cancelled",
@@ -60,13 +61,41 @@ async function tick() {
         if (!updated) continue;
 
         // ── 2) Restore stock for every line item.
-        for (const item of (order as any).items || []) {
-          if (!item.productId || !item.variantSku) continue;
-          await ProductModel.findOneAndUpdate(
-            { _id: item.productId, "variants.sku": item.variantSku },
-            { $inc: { "variants.$.stock": Number(item.quantity || 0) } }
-          ).catch(() => {});
+        const reservations = Array.isArray((order as any).stockReservations)
+          ? (order as any).stockReservations
+          : [];
+        if (reservations.length > 0) {
+          for (const reservation of reservations) {
+            if (reservation.source === "branch" && reservation.branchId) {
+              await BranchStockModel.findOneAndUpdate(
+                { branchId: reservation.branchId, productId: reservation.productId, variantSku: reservation.variantSku },
+                { $inc: { stock: Number(reservation.quantity || 0) } },
+              ).catch(() => {});
+            } else if (reservation.source === "global") {
+              await ProductModel.findOneAndUpdate(
+                { _id: reservation.productId, "variants.sku": reservation.variantSku },
+                { $inc: { "variants.$.stock": Number(reservation.quantity || 0) } },
+              ).catch(() => {});
+            }
+          }
+        } else {
+          // Legacy orders have no reservation ledger; preserve the previous
+          // global-stock restoration behavior for those records.
+          for (const item of (order as any).items || []) {
+            if (!item.productId || !item.variantSku) continue;
+            await ProductModel.findOneAndUpdate(
+              { _id: item.productId, "variants.sku": item.variantSku },
+              { $inc: { "variants.$.stock": Number(item.quantity || 0) } }
+            ).catch(() => {});
+          }
         }
+
+        await storage.refundOrderLoyaltyOnce(orderId).catch((err: any) =>
+          console.error(`[PendingPaymentExpiry] points refund failed for ${orderId}:`, err?.message),
+        );
+        await storage.releaseOrderCouponUse(orderId).catch((err: any) =>
+          console.error(`[PendingPaymentExpiry] coupon release failed for ${orderId}:`, err?.message),
+        );
 
         // ── 3) Refund any wallet/cashback applied at checkout.
         const walletApplied = Number((order as any).walletAmountApplied || 0);

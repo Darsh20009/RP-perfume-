@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
+import { calculateCouponAdjustment, calculateOrderAmounts } from "./order-pricing";
 import { insertOrderSchema } from "../shared/schema";
 
 test("online orders stay attached to the authenticated customer", () => {
@@ -123,4 +124,37 @@ test("payment initiation is bound to the owner, method, pending state, and store
     ["tabby"],
     125.5,
   ), { ok: false, reason: "not_pending" });
+});
+
+test("server price totals extract VAT from discounted inclusive prices", () => {
+  assert.deepEqual(calculateOrderAmounts({
+    subtotal: 115,
+    shippingCost: 30,
+    couponDiscount: 15,
+    loyaltyDiscount: 1,
+  }), {
+    subtotal: 115,
+    shippingCost: 30,
+    discountAmount: 16,
+    vatAmount: 12.91,
+    total: 129,
+  });
+});
+
+test("coupon rules respect product/category targets and cashback caps", () => {
+  const lines = [
+    { productId: "p1", categoryId: "c1", price: 100, quantity: 1 },
+    { productId: "p2", categoryId: "c2", price: 50, quantity: 1 },
+  ];
+  assert.deepEqual(calculateCouponAdjustment({
+    type: "percentage",
+    value: 10,
+    targetCategoryIds: ["c2"],
+  }, lines, 150), { discount: 5, cashback: 0 });
+
+  assert.deepEqual(calculateCouponAdjustment({
+    type: "cashback",
+    value: 20,
+    maxCashback: 8,
+  }, lines, 150), { discount: 0, cashback: 8 });
 });

@@ -128,7 +128,14 @@ const orderSchema = new Schema<Order>(
     tapCommission: { type: String, required: true },
     netProfit: { type: String, required: true },
     couponCode: String,
+    couponId: String,
+    couponUsageReserved: { type: Boolean, default: false },
+    couponUsageReleased: { type: Boolean, default: false },
     discountAmount: { type: String, default: "0" },
+    manualDiscount: { type: Number, default: 0 },
+    loyaltyPointsRedeemed: { type: Number, default: 0 },
+    loyaltyPointsRefunded: { type: Boolean, default: false },
+    bundleDiscount: { type: Number, default: 0 },
     items: [{
       productId: String,
       variantSku: String,
@@ -153,6 +160,7 @@ const orderSchema = new Schema<Order>(
     notes: String,
     deliveryAddress: String,
     cashbackAmount: String,
+    cashbackCredited: { type: Boolean, default: false },
     pickupBranch: String,
     pickupCode: { type: String, index: true, sparse: true },
     pickupVerified: { type: Boolean, default: false },
@@ -166,6 +174,13 @@ const orderSchema = new Schema<Order>(
     paymentStatus: { type: String, default: "pending" },
     paymentTransactionId: { type: String, index: true, sparse: true },
     paidNotificationsSent: { type: Boolean, default: false },
+    stockReservations: [{
+      productId: String,
+      variantSku: String,
+      quantity: Number,
+      source: { type: String, enum: ["global", "branch"] },
+      branchId: String,
+    }],
     // Paymob's internal order/transaction id, captured at checkout initiation.
     // Used to bind the signed callback `order` field (which Paymob HMAC covers)
     // back to OUR order without trusting the unsigned merchant_order_id.

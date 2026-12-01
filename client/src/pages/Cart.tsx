@@ -74,19 +74,32 @@ export default function Cart() {
     }
   });
 
+  const eligibleCouponSubtotal = () => {
+    if (!appliedCoupon) return 0;
+    const productTargets = new Set(appliedCoupon.targetProductIds || []);
+    const categoryTargets = new Set(appliedCoupon.targetCategoryIds || []);
+    const hasTargets = productTargets.size > 0 || categoryTargets.size > 0;
+    return items.reduce((sum: number, item: any) => {
+      const categories = new Set([item.categoryId, ...(item.categoryIds || [])].filter(Boolean));
+      const eligible = !hasTargets || productTargets.has(item.productId) ||
+        [...categoryTargets].some((id) => categories.has(id));
+      return sum + (eligible ? Number(item.price) * item.quantity : 0);
+    }, 0);
+  };
+
   const calculateDiscount = () => {
     if (!appliedCoupon) return 0;
     const subtotal = total();
     if (appliedCoupon.minOrderAmount && subtotal < appliedCoupon.minOrderAmount) return 0;
-    if (appliedCoupon.type === "percentage") return (subtotal * appliedCoupon.value) / 100;
+    const eligibleSubtotal = eligibleCouponSubtotal();
+    if (appliedCoupon.type === "percentage") return Math.min(eligibleSubtotal, (eligibleSubtotal * appliedCoupon.value) / 100);
     if (appliedCoupon.type === "cashback") return 0;
-    return appliedCoupon.value;
+    return Math.min(eligibleSubtotal, appliedCoupon.value);
   };
 
   const calculateCashback = () => {
     if (!appliedCoupon || appliedCoupon.type !== "cashback") return 0;
-    const subtotal = total();
-    const cashbackAmount = (subtotal * appliedCoupon.value) / 100;
+    const cashbackAmount = (eligibleCouponSubtotal() * appliedCoupon.value) / 100;
     if (appliedCoupon.maxCashback && cashbackAmount > appliedCoupon.maxCashback)
       return appliedCoupon.maxCashback;
     return cashbackAmount;
@@ -95,8 +108,10 @@ export default function Cart() {
   const discountAmount = calculateDiscount();
   const cashbackAmount = calculateCashback();
   const subtotal = total();
-  const vatIncluded = Math.round(subtotal * 15 / 115 * 100) / 100;
-  const finalTotal = Math.max(0, subtotal - discountAmount - bundleSavings);
+  const totalDiscount = Math.min(subtotal, discountAmount + bundleSavings);
+  const discountedSubtotal = Math.max(0, subtotal - totalDiscount);
+  const vatIncluded = Math.round(discountedSubtotal * 15 / 115 * 100) / 100;
+  const finalTotal = discountedSubtotal;
 
   if (items.length === 0) {
     return (

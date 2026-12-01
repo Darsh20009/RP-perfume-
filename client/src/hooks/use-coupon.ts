@@ -7,6 +7,8 @@ export interface Coupon {
   value: number;
   minOrderAmount?: number;
   maxCashback?: number;
+  targetProductIds?: string[];
+  targetCategoryIds?: string[];
   isFirstOrderOnly?: boolean;
 }
 

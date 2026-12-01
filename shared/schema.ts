@@ -210,7 +210,14 @@ export const insertOrderSchema = z.object({
   tapCommission: z.string().optional().default("0"),
   netProfit: z.string().optional().default("0"),
   couponCode: z.string().optional(),
+  couponId: z.string().optional(),
+  couponUsageReserved: z.boolean().optional().default(false),
+  couponUsageReleased: z.boolean().optional().default(false),
   discountAmount: z.string().default("0"),
+  manualDiscount: z.number().finite().nonnegative().default(0),
+  loyaltyPointsRedeemed: z.number().int().min(0).max(5000).default(0),
+  loyaltyPointsRefunded: z.boolean().optional().default(false),
+  bundleDiscount: z.number().finite().nonnegative().default(0),
   items: z.array(z.object({
     productId: z.string(),
     variantSku: z.string(),
@@ -243,6 +250,7 @@ export const insertOrderSchema = z.object({
   shippingCompany: z.string().optional(),
   deliveryAddress: z.string().optional(),
   cashbackAmount: z.string().optional(),
+  cashbackCredited: z.boolean().optional().default(false),
   notes: z.string().optional(),
   customerName: z.string().optional(),
   customerPhone: z.string().optional(),
@@ -274,6 +282,13 @@ export type Order = InsertOrder & {
   statusHistory?: Array<{ status: string; at?: Date; note?: string }>;
   paymentTransactionId?: string;
   paidNotificationsSent?: boolean;
+  stockReservations?: Array<{
+    productId: string;
+    variantSku: string;
+    quantity: number;
+    source: "global" | "branch";
+    branchId?: string;
+  }>;
   paymobOrderId?: string;
   tamaraOrderId?: string;
   installments?: number;

@@ -15,6 +15,7 @@ import { UserModel, NotificationModel, PushSubscriptionModel, ActivityLogModel, 
 import { encryptSecret, PROVIDER_PRESETS, testConnection as testInboxConnection, syncAccount as syncInboxAccount, setMessageFlags as setInboxFlags, deleteMessage as deleteInboxMessage, sendFromAccount as sendInboxMessage } from "./inbox";
 import { paymentGateway } from "./payments";
 import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
+import { calculateCouponAdjustment, calculateOrderAmounts, roundMoney } from "./order-pricing";
 import { fireNotify, fireNotifyAdmins, VAPID_PUBLIC_KEY } from "./notifications";
 import {
   initiateCardPayment, verify3DS, initiateSTPay, verifySTCPay,
@@ -217,6 +218,46 @@ export function computeBundleSavings(
 }
 function round2(n: number) { return Math.round(n * 100) / 100; }
 
+function buildInvoiceItemsFromOrder(order: any) {
+  const sourceItems = Array.isArray(order.items) ? order.items : [];
+  const subtotal = Math.max(0, Number(order.subtotal) || 0);
+  const discount = Math.min(subtotal, Math.max(0, Number(order.discountAmount) || 0));
+  let allocatedDiscount = 0;
+  const invoiceItems = sourceItems.map((item: any, index: number) => {
+    const gross = round2(Math.max(0, Number(item.price) || 0) * Math.max(0, Number(item.quantity) || 0));
+    const allocation = index === sourceItems.length - 1
+      ? round2(discount - allocatedDiscount)
+      : (subtotal > 0 ? round2(discount * gross / subtotal) : 0);
+    allocatedDiscount += allocation;
+    const net = round2(Math.max(0, gross - allocation));
+    return {
+      description: item.title || "",
+      quantity: item.quantity,
+      unitPrice: Number(item.price) || 0,
+      taxRate: 15,
+      taxAmount: round2(net * 15 / 115),
+      total: net,
+    };
+  });
+  if (Number(order.shippingCost) > 0) {
+    invoiceItems.push({
+      description: "الشحن",
+      quantity: 1,
+      unitPrice: Number(order.shippingCost),
+      taxRate: 0,
+      taxAmount: 0,
+      total: Number(order.shippingCost),
+    });
+  }
+  const targetTax = Math.max(0, Number(order.vatAmount) || 0);
+  const currentTax = round2(invoiceItems.reduce((sum: number, item: any) => sum + item.taxAmount, 0));
+  const lastProduct = [...invoiceItems].reverse().find((item: any) => item.description !== "الشحن");
+  if (lastProduct) {
+    lastProduct.taxAmount = round2(Math.max(0, lastProduct.taxAmount + targetTax - currentTax));
+  }
+  return invoiceItems;
+}
+
 /**
  * Fire all the side-effects that were intentionally deferred at order-creation
  * time for orders that go through an external gateway (paymob/tabby/tamara).
@@ -248,6 +289,13 @@ async function dispatchOrderPaidSideEffects(orderId: string) {
         );
       } catch (err: any) {
         console.error(`[PaidSideEffects] loyalty update failed for ${orderId}:`, err?.message);
+      }
+    }
+    if (Number(order.cashbackAmount) > 0) {
+      try {
+        await storage.creditOrderCashbackOnce(orderId);
+      } catch (err: any) {
+        console.error(`[PaidSideEffects] cashback credit failed for ${orderId}:`, err?.message);
       }
     }
     const orderRef = String(order.id || orderId).slice(-8).toUpperCase();
@@ -352,17 +400,12 @@ async function dispatchOrderPaidSideEffects(orderId: string) {
         invoiceNumber: `INV-${Date.now()}-${shortRef}`,
         issueDate: new Date(),
         status: "paid",
-        items: (order.items || []).map((item: any) => ({
-          description: item.title,
-          quantity: item.quantity,
-          unitPrice: item.price,
-          taxRate: 15,
-          taxAmount: Number((item.price * item.quantity * 0.15).toFixed(2)),
-          total: Number((item.price * item.quantity * 1.15).toFixed(2)),
-        })),
+        items: buildInvoiceItemsFromOrder(order),
         subtotal: Number(order.subtotal),
         taxTotal: Number(order.vatAmount),
         total: Number(order.total),
+        discount: Number(order.discountAmount) || 0,
+        tax: Number(order.vatAmount) || 0,
         notes: `فاتورة مرتبطة بالطلب #${shortRef}`,
       });
     }, { critical: true });
@@ -1128,7 +1171,13 @@ ${allUrls.map(u => `  <url>
       const ONLINE_METHODS = new Set([
         "tap", "paymob", "tabby", "tamara", "apple_pay", "card", "stc_pay", "stc",
       ]);
+      const currentUserId = String(user.id || user._id);
       const visible = (orders || []).filter((o: any) => {
+        if (
+          String(o?.type || "") === "pos" &&
+          String(o?.cashierId || "") === currentUserId &&
+          String(o?.userId || "") === currentUserId
+        ) return false;
         const method = String(o?.paymentMethod || "").toLowerCase();
         const status = String(o?.status || "").toLowerCase();
         const payStatus = String(o?.paymentStatus || "").toLowerCase();
@@ -1216,6 +1265,11 @@ ${allUrls.map(u => `  <url>
           ? res.status(403).json({ message: "لا تملك صلاحية إنشاء طلب نقطة بيع" })
           : res.sendStatus(401);
       }
+      const actorId = String(actor.id || actor._id);
+      const isPosWalkIn = identity.type === "pos" && identity.userId === actorId;
+      if (isPosWalkIn && parsed.data.paymentMethod === "wallet") {
+        return res.status(400).json({ message: "اختر حساب العميل قبل الدفع من المحفظة" });
+      }
       const orderOwner = await storage.getUser(identity.userId);
       if (!orderOwner) return res.status(404).json({ message: "حساب العميل غير موجود" });
       if (identity.userId !== String(actor.id || actor._id) && orderOwner.role !== "customer") {
@@ -1230,9 +1284,14 @@ ${allUrls.map(u => `  <url>
       }
 
       const trustedItems: typeof parsed.data.items = [];
+      const trustedProductData = new Map<string, { categoryId?: string; categoryIds?: string[] }>();
       for (const item of parsed.data.items) {
         const product = await storage.getProduct(item.productId).catch(() => undefined);
         if (!product) return res.status(400).json({ message: "أحد المنتجات لم يعد متاحاً" });
+        trustedProductData.set(item.productId, {
+          categoryId: (product as any).categoryId,
+          categoryIds: (product as any).categoryIds || [],
+        });
 
         const variant = (product.variants || []).find((candidate: any) => candidate.sku === item.variantSku);
         const isDefaultVariant = item.variantSku === "default" || item.variantSku.startsWith("default-");
@@ -1269,37 +1328,135 @@ ${allUrls.map(u => `  <url>
       if (!Number.isFinite(Number(parsed.data.subtotal)) || Math.abs(Number(parsed.data.subtotal) - authoritativeSubtotal) > 0.01) {
         return res.status(409).json({ message: "تغيّرت أسعار السلة؛ حدّث الصفحة قبل إتمام الطلب" });
       }
-      const submittedTotal = Number(parsed.data.total);
-      if (!Number.isFinite(submittedTotal) || submittedTotal < 0) {
-        return res.status(400).json({ message: "إجمالي الطلب غير صالح" });
-      }
-      const authoritativeCost = trustedItems.reduce((sum, item) => sum + item.cost * item.quantity, 0);
-      parsed.data.netProfit = (submittedTotal - authoritativeCost).toFixed(2);
-      parsed.data.tapCommission = "0";
-      parsed.data.items = trustedItems as typeof parsed.data.items;
 
       // ── Server-trusted bundle pricing: recompute savings from cart items
       let bundleApplications: any[] = [];
+      let bundleSavings = 0;
       try {
         const activeBundles = await storage.getBundleOffers(true);
         if (identity.type === "online" && activeBundles.length > 0 && parsed.data.items?.length) {
-          // Enrich items with categoryId for scope filtering
-          const enriched = await Promise.all(parsed.data.items.map(async (it: any) => {
-            const p = await storage.getProduct(it.productId).catch(() => null);
-            return { productId: it.productId, quantity: it.quantity, price: it.price, categoryId: (p as any)?.categoryId };
+          const enriched = parsed.data.items.map((it: any) => ({
+            productId: it.productId,
+            quantity: it.quantity,
+            price: it.price,
+            ...trustedProductData.get(it.productId),
           }));
           const calc = computeBundleSavings(enriched, activeBundles);
-          if (calc.savings > 0) {
-            bundleApplications = calc.applications;
-            // Checkout already includes the bundle discount in its submitted total.
-            // Recomputing it here is for trusted metadata, not a second deduction.
-            (parsed.data as any).bundleDiscount = calc.savings;
-            (parsed.data as any).bundleApplications = calc.applications;
-          }
+          bundleSavings = roundMoney(calc.savings);
+          bundleApplications = calc.applications;
         }
       } catch (e: any) {
         console.error("[API] bundle calc on order failed:", e?.message);
+        return res.status(503).json({ message: "تعذر التحقق من عروض الباقات؛ أعد المحاولة" });
       }
+
+      let coupon: any = null;
+      let couponDiscount = 0;
+      let cashbackAmount = 0;
+      if (parsed.data.couponCode) {
+        if (identity.type !== "online") {
+          return res.status(400).json({ message: "لا يمكن تطبيق كوبون المتجر على طلب نقطة البيع" });
+        }
+        coupon = await storage.getCouponByCode(parsed.data.couponCode);
+        if (!coupon) return res.status(400).json({ message: "الكوبون غير صالح أو انتهى" });
+        const priorUses = await storage.countCouponUsesByUser(orderOwner.id, coupon.code);
+        if (Number(coupon.perUserLimit) > 0 && priorUses >= Number(coupon.perUserLimit)) {
+          return res.status(409).json({ message: "تم استخدام هذا الكوبون بالحد المسموح لحسابك" });
+        }
+        try {
+          const adjustment = calculateCouponAdjustment(
+            coupon,
+            trustedItems.map((item) => ({
+              productId: item.productId,
+              price: item.price,
+              quantity: item.quantity,
+              ...trustedProductData.get(item.productId),
+            })),
+            authoritativeSubtotal,
+          );
+          couponDiscount = adjustment.discount;
+          cashbackAmount = adjustment.cashback;
+        } catch (e: any) {
+          const message = e?.message === "coupon_minimum_not_met"
+            ? "لم يصل الطلب إلى الحد الأدنى للكوبون"
+            : e?.message === "coupon_not_applicable"
+              ? "الكوبون لا ينطبق على منتجات السلة"
+              : "بيانات الكوبون غير صالحة";
+          return res.status(400).json({ message });
+        }
+      }
+
+      const pointsToRedeem = Number(parsed.data.loyaltyPointsRedeemed || 0);
+      const availablePoints = Math.max(0, Number((orderOwner as any).loyaltyPoints) || 0);
+      if (pointsToRedeem > availablePoints) {
+        return res.status(409).json({ message: "رصيد نقاط الولاء تغيّر؛ حدّث الصفحة" });
+      }
+      const loyaltyDiscount = pointsToRedeem / 100;
+
+      const manualDiscount = identity.type === "pos" ? Number(parsed.data.manualDiscount || 0) : 0;
+      if (identity.type === "online" && Number(parsed.data.manualDiscount || 0) > 0) {
+        return res.status(400).json({ message: "الخصم اليدوي غير مسموح في الطلب الإلكتروني" });
+      }
+      if (manualDiscount > 0 && actor.role !== "admin" && !actor.permissions?.includes("orders.edit")) {
+        return res.status(403).json({ message: "لا تملك صلاحية تطبيق خصم يدوي" });
+      }
+      if (!Number.isFinite(manualDiscount) || manualDiscount < 0 || manualDiscount > authoritativeSubtotal) {
+        return res.status(400).json({ message: "قيمة الخصم اليدوي غير صالحة" });
+      }
+
+      const phoneDiscount = identity.type === "pos" && !isPosWalkIn && (orderOwner as any).phoneDiscountEligible
+        ? roundMoney(authoritativeSubtotal * 0.05)
+        : 0;
+      const storeSettings = await storage.getStoreSettings();
+      let authoritativeShipping = 0;
+      if (parsed.data.shippingMethod === "delivery") {
+        const city = String(parsed.data.shippingAddress?.city || "").trim();
+        if (!city) return res.status(400).json({ message: "مدينة التوصيل مطلوبة" });
+        const shippingRate = await getShippingRateForCity(
+          city,
+          authoritativeSubtotal,
+          Number((storeSettings as any)?.freeShippingThreshold || 0),
+        );
+        authoritativeShipping = roundMoney(Number(shippingRate.cost) || 0);
+        parsed.data.shippingCompany = shippingRate.methodTitle;
+      }
+
+      const authoritativeAmounts = calculateOrderAmounts({
+        subtotal: authoritativeSubtotal,
+        shippingCost: authoritativeShipping,
+        couponDiscount,
+        bundleDiscount: bundleSavings,
+        loyaltyDiscount,
+        phoneDiscount,
+        manualDiscount,
+      });
+      const amountChecks = [
+        [Number(parsed.data.total), authoritativeAmounts.total],
+        [Number(parsed.data.shippingCost), authoritativeAmounts.shippingCost],
+        [Number(parsed.data.vatAmount), authoritativeAmounts.vatAmount],
+        [Number(parsed.data.discountAmount || 0), authoritativeAmounts.discountAmount],
+        [Number(parsed.data.cashbackAmount || 0), cashbackAmount],
+      ];
+      if (amountChecks.some(([submitted, expected]) =>
+        !Number.isFinite(submitted) || Math.abs(submitted - expected) > 0.02
+      )) {
+        return res.status(409).json({ message: "تغيّرت قيمة الطلب أو العروض؛ راجع الإجمالي ثم أعد المحاولة" });
+      }
+
+      parsed.data.subtotal = authoritativeAmounts.subtotal.toFixed(2);
+      parsed.data.shippingCost = authoritativeAmounts.shippingCost.toFixed(2);
+      parsed.data.vatAmount = authoritativeAmounts.vatAmount.toFixed(2);
+      parsed.data.discountAmount = authoritativeAmounts.discountAmount.toFixed(2);
+      parsed.data.total = authoritativeAmounts.total.toFixed(2);
+      parsed.data.cashbackAmount = cashbackAmount.toFixed(2);
+      parsed.data.bundleDiscount = bundleSavings;
+      parsed.data.couponCode = coupon?.code;
+      parsed.data.couponId = coupon?.id;
+      (parsed.data as any).bundleApplications = bundleApplications;
+      parsed.data.items = trustedItems as typeof parsed.data.items;
+      const authoritativeCost = trustedItems.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+      parsed.data.netProfit = (authoritativeAmounts.total - authoritativeCost).toFixed(2);
+      parsed.data.tapCommission = "0";
 
       let walletDebitedAmount = 0;
       const refundWalletDebit = async (description: string) => {
@@ -1314,6 +1471,19 @@ ${allUrls.map(u => `  <url>
           type: "refund",
           description,
         }).catch((err: any) => console.error("[API] wallet refund ledger failed:", err?.message));
+      };
+      let loyaltyPointsDebited = 0;
+      const refundLoyaltyPoints = async () => {
+        if (loyaltyPointsDebited <= 0) return;
+        const result = await storage.adjustUserLoyaltyPoints(identity.userId, loyaltyPointsDebited);
+        if (!result.ok) throw new Error(`Loyalty points refund failed: ${result.reason}`);
+        loyaltyPointsDebited = 0;
+      };
+      let couponReservationId = "";
+      const releaseCouponReservation = async () => {
+        if (!couponReservationId) return;
+        await storage.releaseCouponUse(couponReservationId);
+        couponReservationId = "";
       };
 
       if (parsed.data.paymentMethod === "wallet") {
@@ -1346,6 +1516,38 @@ ${allUrls.map(u => `  <url>
           throw err;
         }
       }
+      if (pointsToRedeem > 0) {
+        let pointsResult: Awaited<ReturnType<typeof storage.adjustUserLoyaltyPoints>>;
+        try {
+          pointsResult = await storage.adjustUserLoyaltyPoints(identity.userId, -pointsToRedeem);
+        } catch (err) {
+          await refundWalletDebit("استرداد قيمة طلب تعذر خصم نقاطه").catch(() => {});
+          throw err;
+        }
+        if (!pointsResult.ok) {
+          await refundWalletDebit("استرداد قيمة طلب تعذر خصم نقاطه").catch(() => {});
+          return pointsResult.reason === "insufficient_points"
+            ? res.status(409).json({ message: "رصيد نقاط الولاء تغيّر؛ حدّث الصفحة" })
+            : res.status(409).json({ message: "تعذر خصم نقاط الولاء؛ أعد المحاولة" });
+        }
+        loyaltyPointsDebited = pointsToRedeem;
+      }
+      if (coupon) {
+        let reserved = false;
+        try {
+          reserved = await storage.reserveCouponUse(String(coupon.id), coupon.usageLimit);
+        } catch (err) {
+          await refundLoyaltyPoints().catch(() => {});
+          await refundWalletDebit("استرداد قيمة طلب لم يتم إنشاؤه").catch(() => {});
+          throw err;
+        }
+        if (!reserved) {
+          await refundLoyaltyPoints().catch(() => {});
+          await refundWalletDebit("استرداد قيمة طلب لم يتم إنشاؤه").catch(() => {});
+          return res.status(409).json({ message: "انتهى عدد مرات استخدام الكوبون؛ أعد التحقق منه" });
+        }
+        couponReservationId = String(coupon.id);
+      }
       let order;
       try {
         order = await storage.createOrder({
@@ -1356,8 +1558,8 @@ ${allUrls.map(u => `  <url>
             ? (actor.role === "admin" ? (parsed.data.branchId || actor.branchId) : (actor.branchId || "main"))
             : undefined,
           cashierId: identity.cashierId,
-          customerName: orderOwner.name || "",
-          customerPhone: orderOwner.phone || "",
+          customerName: isPosWalkIn ? "عميل مباشر" : orderOwner.name || "",
+          customerPhone: isPosWalkIn ? String(parsed.data.customerPhone || "") : orderOwner.phone || "",
           status: settlement.status,
           paymentStatus: settlement.paymentStatus,
           pickupCode: undefined,
@@ -1375,6 +1577,12 @@ ${allUrls.map(u => `  <url>
         await refundWalletDebit("استرداد قيمة طلب لم يتم إنشاؤه").catch((refundErr: any) =>
           console.error("[API] wallet order rollback failed:", refundErr?.message),
         );
+        await refundLoyaltyPoints().catch((refundErr: any) =>
+          console.error("[API] order points rollback failed:", refundErr?.message),
+        );
+        await releaseCouponReservation().catch((refundErr: any) =>
+          console.error("[API] coupon reservation rollback failed:", refundErr?.message),
+        );
         if (e?.code === "OUT_OF_STOCK") {
           const msg = e.branchStock
             ? "هذا المنتج غير متوفر في الفرع المختار — يرجى اختيار فرع آخر أو التوصيل"
@@ -1384,6 +1592,8 @@ ${allUrls.map(u => `  <url>
         throw e;
       }
       walletDebitedAmount = 0;
+      loyaltyPointsDebited = 0;
+      couponReservationId = "";
 
       // ── Track bundle offer usage (one increment per applied tier)
       if (bundleApplications.length > 0) {
@@ -1423,9 +1633,9 @@ ${allUrls.map(u => `  <url>
           await sendAdminNewOrderEmail({
             orderRef,
             orderId: String(order.id),
-            customerName: customer?.name || "عميل",
-            customerPhone: customer?.phone,
-            customerEmail: customer?.email,
+            customerName: order.customerName || customer?.name || "عميل",
+            customerPhone: order.customerPhone || customer?.phone,
+            customerEmail: isPosWalkIn ? undefined : customer?.email,
             items: (order.items || []).map((item: any) => ({
               title: item.title || "",
               quantity: item.quantity || 1,
@@ -1450,40 +1660,42 @@ ${allUrls.map(u => `  <url>
           } as any);
         }, { critical: false, maxAttempts: 3 });
 
-        enqueueJob("notify-customer-order-received", async () => {
-          await fireNotify(
-            order.userId,
-            "✅ تم استلام طلبك",
-            `طلبك رقم #${order.id.slice(-6).toUpperCase()} بقيمة ${order.total} ر.س في انتظار المراجعة.`,
-            { type: "success", link: "/orders", icon: "✅", webPush: true }
-          );
-        });
-
-        enqueueJob("email-order-confirmation", async () => {
-          const customer = await storage.getUser(order.userId);
-          if (!customer?.email) return;
-          await sendOrderConfirmationEmail({
-            to: customer.email,
-            customerName: customer.name || "عزيزي العميل",
-            orderId: order.id,
-            orderRef,
-            items: (order.items || []).map((item: any) => ({
-              title: item.title || "",
-              quantity: item.quantity || 1,
-              price: item.price || 0,
-              color: item.color,
-              size: item.size,
-            })),
-            subtotal: Number(order.subtotal) || 0,
-            vatAmount: Number(order.vatAmount) || 0,
-            shippingCost: Number(order.shippingCost) || 0,
-            discountAmount: Number(order.discountAmount) || 0,
-            total: Number(order.total) || 0,
-            paymentMethod: order.paymentMethod || "unknown",
-            deliveryAddress: order.deliveryAddress || "",
-            shippingCompany: order.shippingCompany,
+        if (!isPosWalkIn) {
+          enqueueJob("notify-customer-order-received", async () => {
+            await fireNotify(
+              order.userId,
+              "✅ تم استلام طلبك",
+              `طلبك رقم #${order.id.slice(-6).toUpperCase()} بقيمة ${order.total} ر.س في انتظار المراجعة.`,
+              { type: "success", link: "/orders", icon: "✅", webPush: true }
+            );
           });
-        }, { critical: true, maxAttempts: 5 });
+
+          enqueueJob("email-order-confirmation", async () => {
+            const customer = await storage.getUser(order.userId);
+            if (!customer?.email) return;
+            await sendOrderConfirmationEmail({
+              to: customer.email,
+              customerName: customer.name || "عزيزي العميل",
+              orderId: order.id,
+              orderRef,
+              items: (order.items || []).map((item: any) => ({
+                title: item.title || "",
+                quantity: item.quantity || 1,
+                price: item.price || 0,
+                color: item.color,
+                size: item.size,
+              })),
+              subtotal: Number(order.subtotal) || 0,
+              vatAmount: Number(order.vatAmount) || 0,
+              shippingCost: Number(order.shippingCost) || 0,
+              discountAmount: Number(order.discountAmount) || 0,
+              total: Number(order.total) || 0,
+              paymentMethod: order.paymentMethod || "unknown",
+              deliveryAddress: order.deliveryAddress || "",
+              shippingCompany: order.shippingCompany,
+            });
+          }, { critical: true, maxAttempts: 5 });
+        }
 
         enqueueJob("auto-generate-invoice", async () => {
           await storage.createInvoice({
@@ -1492,17 +1704,12 @@ ${allUrls.map(u => `  <url>
             invoiceNumber: `INV-${Date.now()}-${order.id.slice(-4).toUpperCase()}`,
             issueDate: new Date(),
             status: order.paymentStatus === "paid" ? "paid" : "issued",
-            items: order.items.map((item: any) => ({
-              description: item.title,
-              quantity: item.quantity,
-              unitPrice: item.price,
-              taxRate: 15,
-              taxAmount: Number((item.price * item.quantity * 0.15).toFixed(2)),
-              total: Number((item.price * item.quantity * 1.15).toFixed(2)),
-            })),
+            items: buildInvoiceItemsFromOrder(order),
             subtotal: Number(order.subtotal),
             taxTotal: Number(order.vatAmount),
             total: Number(order.total),
+            discount: Number(order.discountAmount) || 0,
+            tax: Number(order.vatAmount) || 0,
             notes: `فاتورة مرتبطة بالطلب #${order.id.slice(-6).toUpperCase()}`
           });
         }, { critical: true });
@@ -1510,9 +1717,11 @@ ${allUrls.map(u => `  <url>
         console.log(`[Order ${orderRef}] Gateway-payment pending — notifications/email/invoice DEFERRED until ${order.paymentMethod} webhook confirms`);
       }
 
-      enqueueJob("mark-cart-converted", async () => {
-        await markCartConverted(order.userId, order.id);
-      });
+      if (identity.type === "online") {
+        enqueueJob("mark-cart-converted", async () => {
+          await markCartConverted(order.userId, order.id);
+        });
+      }
 
       // Invalidate product cache so updated stock is visible immediately
       try { invalidateTags("products"); } catch {}
@@ -1531,12 +1740,28 @@ ${allUrls.map(u => `  <url>
       if (user.role !== "admin") return res.sendStatus(403);
       const { status, shippingProvider, trackingNumber, deliveryDriverName, deliveryDriverPhone, note } = req.body;
 
-      const order = await storage.updateOrderStatus(req.params.id, status, {
-        provider: shippingProvider,
-        tracking: trackingNumber,
-        deliveryDriver: status === "out_for_delivery" && deliveryDriverName ? { name: deliveryDriverName, phone: deliveryDriverPhone, assignedAt: new Date() } : undefined,
-        historyNote: note,
-      });
+      const order = status === "cancelled"
+        ? (await cancelOrder({
+            orderId: req.params.id,
+            reason: note || "إلغاء إداري",
+            initiatedBy: "admin",
+            actorName: user.name,
+            bypassPolicy: true,
+          })).order
+        : await storage.updateOrderStatus(req.params.id, status, {
+            provider: shippingProvider,
+            tracking: trackingNumber,
+            deliveryDriver: status === "out_for_delivery" && deliveryDriverName ? { name: deliveryDriverName, phone: deliveryDriverPhone, assignedAt: new Date() } : undefined,
+            historyNote: note,
+          });
+      if (
+        status === "completed" &&
+        (order.paymentStatus === "paid" || ["cod", "cash", "bank_transfer"].includes(order.paymentMethod))
+      ) {
+        await storage.creditOrderCashbackOnce(String(order.id || req.params.id)).catch((err: any) =>
+          console.error("[LOYALTY] completed-order cashback credit failed:", err?.message),
+        );
+      }
 
       // Notify customer of status change
       const statusLabels: Record<string, { title: string; body: string; icon: string; type: "info" | "success" | "warning" | "error" }> = {
@@ -1556,7 +1781,7 @@ ${allUrls.map(u => `  <url>
         cancelled: { title: "❌ تم إلغاء طلبك", body: `تم إلغاء طلبك #${order.id.slice(-6).toUpperCase()}.`, icon: "❌", type: "error" },
       };
       const label = statusLabels[status];
-      if (label) {
+      if (label && status !== "cancelled") {
         try {
           await fireNotify(order.userId, label.title, label.body, {
             type: label.type, link: "/orders", icon: label.icon, webPush: true,

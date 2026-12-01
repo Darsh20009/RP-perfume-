@@ -264,17 +264,32 @@ export default function Checkout() {
     }
   }, [items.length, paymobSheetOpen, redirectingTo, setLocation]);
 
+  const eligibleCouponSubtotal = () => {
+    if (!appliedCoupon) return 0;
+    const targetProductIds = new Set(appliedCoupon.targetProductIds || []);
+    const targetCategoryIds = new Set(appliedCoupon.targetCategoryIds || []);
+    const hasTargets = targetProductIds.size > 0 || targetCategoryIds.size > 0;
+    return items.reduce((sum, item: any) => {
+      const categoryIds = new Set([item.categoryId, ...(item.categoryIds || [])].filter(Boolean));
+      const eligible = !hasTargets ||
+        targetProductIds.has(item.productId) ||
+        [...targetCategoryIds].some((id) => categoryIds.has(id));
+      return sum + (eligible ? Number(item.price) * item.quantity : 0);
+    }, 0);
+  };
+
   const calculateDiscount = () => {
     if (!appliedCoupon) return 0;
     if (appliedCoupon.minOrderAmount && subtotal < appliedCoupon.minOrderAmount) return 0;
-    if (appliedCoupon.type === "percentage") return (subtotal * appliedCoupon.value) / 100;
+    const eligibleSubtotal = eligibleCouponSubtotal();
+    if (appliedCoupon.type === "percentage") return Math.min(eligibleSubtotal, (eligibleSubtotal * appliedCoupon.value) / 100);
     if (appliedCoupon.type === "cashback") return 0;
-    return appliedCoupon.value;
+    return Math.min(eligibleSubtotal, appliedCoupon.value);
   };
 
   const calculateCashback = () => {
     if (!appliedCoupon || appliedCoupon.type !== "cashback") return 0;
-    const cashbackAmount = (subtotal * appliedCoupon.value) / 100;
+    const cashbackAmount = (eligibleCouponSubtotal() * appliedCoupon.value) / 100;
     if (appliedCoupon.maxCashback && cashbackAmount > appliedCoupon.maxCashback)
       return appliedCoupon.maxCashback;
     return cashbackAmount;
@@ -282,8 +297,10 @@ export default function Checkout() {
 
   const discountAmount = calculateDiscount();
   const cashbackAmount = calculateCashback();
-  const vatIncluded = Math.round(subtotal * 15 / 115 * 100) / 100;
-  const finalTotal = Math.max(0, subtotal - discountAmount - loyaltyDiscount - bundleSavings + shippingCostValue);
+  const totalDiscountAmount = Math.min(subtotal, discountAmount + loyaltyDiscount + bundleSavings);
+  const discountedSubtotal = Math.max(0, subtotal - totalDiscountAmount);
+  const vatIncluded = Math.round(discountedSubtotal * 15 / 115 * 100) / 100;
+  const finalTotal = discountedSubtotal + shippingCostValue;
 
   // Branch stock check — only flag items where the branch has a dedicated row
   // AND the stock is genuinely insufficient. If the branch hasn't set up rows
@@ -370,9 +387,10 @@ export default function Checkout() {
         customerName: user?.name || "",
         customerPhone: (user as any)?.phone || "",
         notes: orderNotes || undefined,
-        discountAmount: discountAmount.toFixed(2),
+        discountAmount: totalDiscountAmount.toFixed(2),
         cashbackAmount: cashbackAmount.toFixed(2),
         couponCode: appliedCoupon?.code || undefined,
+        loyaltyPointsRedeemed: useLoyaltyPoints ? Math.min(availableLoyaltyPoints, Math.floor(loyaltyDiscount * 100)) : 0,
         tapCommission: "0",
         netProfit: (finalTotal - items.reduce((acc, i) => acc + (i.cost || 0) * i.quantity, 0)).toFixed(2),
         items: items.map((item) => ({
@@ -514,7 +532,11 @@ export default function Checkout() {
       let toastMsg = shippingMode === "delivery"
         ? "سيتم التواصل معك لتأكيد موعد التوصيل"
         : "سيتم إشعارك عند جاهزية طلبك للاستلام";
-      if (cashbackAmount > 0) toastMsg = `تم إضافة ${cashbackAmount} ر.س كاش باك! ${toastMsg}`;
+      if (cashbackAmount > 0) {
+        toastMsg = order.paymentStatus === "paid"
+          ? `تمت إضافة ${cashbackAmount.toFixed(2)} ر.س إلى محفظتك. ${toastMsg}`
+          : `ستُضاف ${cashbackAmount.toFixed(2)} ر.س إلى محفظتك بعد تأكيد الدفع أو الاستلام. ${toastMsg}`;
+      }
       toast({ title: "تم استلام طلبك بنجاح ✓", description: toastMsg });
       setLocation("/orders");
     } catch (error: any) {

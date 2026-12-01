@@ -63,7 +63,6 @@ export default function POS() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [barcodeInput, setBarcodeInput] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [pointsToRedeem, setPointsToRedeem] = useState(0);
   const [manualDiscount, setManualDiscount] = useState(0);
 
   const { data: products, isLoading: productsLoading } = useQuery<Product[]>({
@@ -84,16 +83,21 @@ export default function POS() {
     return cart.reduce((sum, item) => sum + (Number(item.price) * item.quantity), 0);
   }, [cart]);
 
-  const loyaltyDiscount = useMemo(() => {
+  const pointsToRedeem = useMemo(() => {
     if (!customer) return 0;
-    // 10 points = 1 SAR discount
-    return Math.min(Math.floor((customer.loyaltyPoints || 0) / 10), subtotal);
+    return Math.min(
+      Math.max(0, Math.floor(Number(customer.loyaltyPoints) || 0)),
+      5000,
+      Math.floor(subtotal * 100),
+    );
   }, [customer, subtotal]);
+
+  const loyaltyDiscount = pointsToRedeem / 100;
 
   const phoneDiscount = useMemo(() => {
     if (!customer || !customer.phoneDiscountEligible) return 0;
     // Apply 5% discount if eligible by phone/loyalty history
-    return subtotal * 0.05;
+    return Math.round(subtotal * 0.05 * 100) / 100;
   }, [customer, subtotal]);
 
   const totalDiscount = useMemo(() => {
@@ -121,8 +125,8 @@ export default function POS() {
       `<div class="item"><span>${item.quantity}x ${item.name}</span><span>${(item.price * item.quantity).toFixed(2)} ر.س</span></div>`
     ).join('');
     
-    const taxAmount = total * 0.15;
-    const finalTotal = total + taxAmount;
+    const taxAmount = total * 15 / 115;
+    const finalTotal = total;
     
     // ZATCA QR Code Data (Simplified for this version)
     // In a real production app, this would be a Base64 TLV encoded string
@@ -165,11 +169,16 @@ export default function POS() {
   </div>
   <div class="total-section">
     <div class="item">
-      <span>المجموع الفرعي:</span>
-      <span>${total.toFixed(2)} ${RIYAL_IMG}</span>
+        <span>المجموع الفرعي:</span>
+        <span>${subtotal.toFixed(2)} ${RIYAL_IMG}</span>
     </div>
+      ${totalDiscount > 0 ? `<div class="item"><span>إجمالي الخصومات:</span><span>-${totalDiscount.toFixed(2)} ${RIYAL_IMG}</span></div>` : ""}
+      <div class="item">
+        <span>الصافي شامل الضريبة:</span>
+        <span>${total.toFixed(2)} ${RIYAL_IMG}</span>
+      </div>
     <div class="item">
-      <span>ضريبة القيمة المضافة (15%):</span>
+        <span>ضريبة القيمة المضافة ضمن السعر (15%):</span>
       <span>${taxAmount.toFixed(2)} ${RIYAL_IMG}</span>
     </div>
     <div class="item" style="font-size: 14px; border-top: 1px solid #000; padding-top: 5px; margin-top: 5px;">
@@ -281,6 +290,7 @@ export default function POS() {
         type: "pos",
         branchId: user?.branchId || "main",
         cashierId: user?.id,
+        customerPhone: customer?.phone || customerPhone,
         items: cart.map(item => ({
           productId: item.productId,
           variantSku: item.variantSku,
@@ -289,17 +299,17 @@ export default function POS() {
           cost: 0,
           title: item.name
         })),
-        total: (total + (total * 0.15)).toString(),
+        total: total.toFixed(2),
         subtotal: subtotal.toFixed(2),
         discountAmount: totalDiscount.toFixed(2),
-        vatAmount: (total * 0.15).toString(),
+        manualDiscount,
+        loyaltyPointsRedeemed: pointsToRedeem,
+        vatAmount: (total * 15 / 115).toFixed(2),
         shippingCost: "0",
         shippingMethod: "pickup",
         paymentMethod,
         status: "completed",
         paymentStatus: "paid",
-        pointsEarned: Math.floor(total / 10), // Earn 1 point per 10 SAR
-        pointsUsed: pointsToRedeem
       });
       return res.json();
     },
@@ -309,7 +319,6 @@ export default function POS() {
       setCart([]);
       setPaymentMethod(null);
       setCustomerPhone("");
-      setPointsToRedeem(0);
       setManualDiscount(0);
       queryClient.invalidateQueries({ queryKey: ["/api/orders"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users/by-phone"] });
@@ -602,11 +611,11 @@ export default function POS() {
             )}
             <div className="flex justify-between text-xs font-bold text-muted-foreground pt-1 border-t border-black/10">
               <span>ضريبة القيمة المضافة (15%)</span>
-              <span>{(total * 0.15).toFixed(2)} SAR</span>
+              <span>{(total * 15 / 115).toFixed(2)} SAR</span>
             </div>
             <div className="flex justify-between text-lg font-black pt-2 border-t-2 border-black/10">
               <span className="uppercase tracking-tighter">الإجمالي</span>
-              <span>{(total + (total * 0.15)).toFixed(2)} SAR</span>
+              <span>{total.toFixed(2)} SAR</span>
             </div>
           </div>
           

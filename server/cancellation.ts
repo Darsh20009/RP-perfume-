@@ -4,9 +4,10 @@
  */
 import {
   OrderModel, ProductModel, UserModel,
-  WalletTransactionModel,
+  WalletTransactionModel, BranchStockModel,
   CancellationPolicyModel,
 } from "./models";
+import { storage } from "./storage";
 import { sendEmail } from "./email";
 import { pushToUser, fireNotify } from "./notifications";
 
@@ -57,24 +58,50 @@ export async function cancelOrder(opts: CancelOptions) {
 
   // 1) Restore stock — atomic $inc to avoid lost-update races
   if (policy.autoRestoreStock !== false) {
-    for (const item of (order.items || [])) {
-      try {
-        const qty = Number(item.quantity) || 0;
-        if (qty <= 0) continue;
-        // Try to increment the matching variant's stock atomically
-        const matched = await ProductModel.updateOne(
-          { _id: item.productId, "variants.sku": item.variantSku },
-          { $inc: { "variants.$.stock": qty } } as any
-        );
-        // Fallback: no variant matched (e.g., variantSku missing) — increment first variant
-        if (!(matched as any).matchedCount && !(matched as any).nModified) {
-          await ProductModel.updateOne(
-            { _id: item.productId, "variants.0": { $exists: true } },
-            { $inc: { "variants.0.stock": qty } } as any
-          );
+    const reservations = Array.isArray(order.stockReservations) ? order.stockReservations : [];
+    if (reservations.length > 0) {
+      for (const reservation of reservations) {
+        try {
+          const qty = Number(reservation.quantity) || 0;
+          if (qty <= 0) continue;
+          if (reservation.source === "branch" && reservation.branchId) {
+            await BranchStockModel.updateOne(
+              {
+                branchId: reservation.branchId,
+                productId: reservation.productId,
+                variantSku: reservation.variantSku,
+              },
+              { $inc: { stock: qty } },
+            );
+          } else if (reservation.source === "global") {
+            await ProductModel.updateOne(
+              { _id: reservation.productId, "variants.sku": reservation.variantSku },
+              { $inc: { "variants.$.stock": qty } } as any,
+            );
+          }
+        } catch (e: any) {
+          console.error(`[Cancel] Could not restore reserved stock for ${reservation.productId}:`, e?.message);
         }
-      } catch (e: any) {
-        console.error(`[Cancel] Could not restore stock for ${item.productId}:`, e?.message);
+      }
+    } else {
+      // Legacy orders created before reservation tracking used global stock.
+      for (const item of (order.items || [])) {
+        try {
+          const qty = Number(item.quantity) || 0;
+          if (qty <= 0) continue;
+          const matched = await ProductModel.updateOne(
+            { _id: item.productId, "variants.sku": item.variantSku },
+            { $inc: { "variants.$.stock": qty } } as any
+          );
+          if (!(matched as any).matchedCount && !(matched as any).nModified) {
+            await ProductModel.updateOne(
+              { _id: item.productId, "variants.0": { $exists: true } },
+              { $inc: { "variants.0.stock": qty } } as any
+            );
+          }
+        } catch (e: any) {
+          console.error(`[Cancel] Could not restore stock for ${item.productId}:`, e?.message);
+        }
       }
     }
   }
@@ -116,6 +143,14 @@ export async function cancelOrder(opts: CancelOptions) {
     note: `[${opts.initiatedBy}${opts.actorName ? `:${opts.actorName}` : ""}] ${opts.reason || ""}`.trim(),
   });
   await order.save();
+  if (!wasPaid) {
+    await storage.refundOrderLoyaltyOnce(String(order._id)).catch((e: any) =>
+      console.error(`[Cancel] Loyalty points refund failed:`, e?.message),
+    );
+    await storage.releaseOrderCouponUse(String(order._id)).catch((e: any) =>
+      console.error(`[Cancel] Coupon use release failed:`, e?.message),
+    );
+  }
 
   const ref = String(order._id).slice(-6).toUpperCase();
 
