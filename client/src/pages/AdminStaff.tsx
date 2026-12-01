@@ -254,10 +254,30 @@ export default function AdminStaff() {
               <FormMessage />
             </FormItem>
           )} />
-          <FormField control={form.control} name="email" render={({ field }) => (
+          <FormField control={form.control} name="email" rules={{
+            validate: (value) => {
+              const email = String(value || "").trim();
+              if (!isEdit && !email) return "البريد الإلكتروني مطلوب لإرسال رابط التفعيل";
+              if (!email) return true;
+              return /^\S+@\S+\.\S+$/.test(email) || "أدخل بريداً إلكترونياً صحيحاً";
+            },
+          }} render={({ field }) => (
             <FormItem className="text-right">
-              <FormLabel className="font-black">البريد الإلكتروني</FormLabel>
-              <FormControl><Input {...field} value={field.value || ""} type="email" placeholder="email@example.com" dir="ltr" /></FormControl>
+              <FormLabel className="font-black">
+                البريد الإلكتروني {!isEdit && <span className="text-red-600">*</span>}
+              </FormLabel>
+              <FormControl>
+                <Input
+                  {...field}
+                  value={field.value || ""}
+                  type="email"
+                  placeholder="employee@example.com"
+                  autoComplete="email"
+                  dir="ltr"
+                  data-testid="input-staff-email"
+                />
+              </FormControl>
+              {!isEdit && <p className="text-xs text-gray-600 font-medium">سيُرسل إليه رابط تفعيل الحساب وتعيين كلمة المرور.</p>}
               <FormMessage />
             </FormItem>
           )} />

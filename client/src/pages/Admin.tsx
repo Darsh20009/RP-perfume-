@@ -4335,6 +4335,41 @@ const AdminStaff = () => {
                   />
                 </div>
 
+                <FormField
+                  control={form.control}
+                  name="email"
+                  rules={{
+                    required: "البريد الإلكتروني مطلوب لإرسال رابط التفعيل",
+                    pattern: {
+                      value: /^\S+@\S+\.\S+$/,
+                      message: "أدخل بريداً إلكترونياً صحيحاً",
+                    },
+                  }}
+                  render={({ field }) => (
+                    <FormItem className="text-right">
+                      <FormLabel className="font-black text-sm text-slate-500">
+                        البريد الإلكتروني <span className="text-red-600">*</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          type="email"
+                          value={field.value || ""}
+                          placeholder="employee@example.com"
+                          autoComplete="email"
+                          dir="ltr"
+                          className="rounded-xl h-12 bg-slate-50 border-none px-4 font-bold text-left"
+                          data-testid="input-staff-email"
+                        />
+                      </FormControl>
+                      <p className="text-xs text-muted-foreground font-medium">
+                        سيُرسل إليه رابط تفعيل الحساب وتعيين كلمة المرور.
+                      </p>
+                      <FormMessage className="font-bold" />
+                    </FormItem>
+                  )}
+                />
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <FormField
                     control={form.control}
