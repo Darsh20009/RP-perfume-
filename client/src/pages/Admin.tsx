@@ -1,6 +1,6 @@
 import { useAuth } from "@/hooks/use-auth";
 import { AppleMapEmbed } from "@/components/AppleMapEmbed";
-import { useProducts, useCreateProduct } from "@/hooks/use-products";
+import { useProducts, useAdminProducts, useCreateProduct } from "@/hooks/use-products";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -817,6 +817,7 @@ const EditProductDialog = memo(({ product, categories, open, onOpenChange }: any
       toast({ title: "تم تحديث المنتج بنجاح" });
       onOpenChange(false);
       queryClient.invalidateQueries({ queryKey: [api.products.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/products"] });
     } catch (e) {
       toast({ title: "خطأ", description: "فشل تحديث المنتج", variant: "destructive" });
     }
@@ -1030,7 +1031,7 @@ const EditProductDialog = memo(({ product, categories, open, onOpenChange }: any
 });
 
 const ProductsTable = memo(() => {
-  const { data: products, isLoading } = useProducts();
+  const { data: products, isLoading } = useAdminProducts();
   const { data: categories } = useQuery<any[]>({ queryKey: ["/api/categories"] });
   const createProduct = useCreateProduct();
   const { toast } = useToast();
@@ -1135,6 +1136,7 @@ const ProductsTable = memo(() => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [api.products.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/products"] });
       toast({ title: "تم حذف المنتج بنجاح" });
     }
   });
@@ -1165,6 +1167,7 @@ const ProductsTable = memo(() => {
       setEditingProduct(null);
       setSelectedCategoryIds([]);
       queryClient.invalidateQueries({ queryKey: [api.products.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/products"] });
     } catch (e) {
       toast({ title: "خطأ", description: "فشل حفظ المنتج", variant: "destructive" });
     }

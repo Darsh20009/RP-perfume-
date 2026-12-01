@@ -214,11 +214,11 @@ export const insertOrderSchema = z.object({
   items: z.array(z.object({
     productId: z.string(),
     variantSku: z.string(),
-    quantity: z.number(),
-    price: z.number(),
-    cost: z.number(), // Added cost per item at time of purchase
+    quantity: z.number().int().min(1).max(100),
+    price: z.number().finite().nonnegative(),
+    cost: z.number().finite().nonnegative(), // Added cost per item at time of purchase
     title: z.string(),
-  })),
+  })).min(1).max(100),
   shippingMethod: z.enum(["pickup", "delivery"]),
   shippingAddress: z.object({
     city: z.string().optional(),

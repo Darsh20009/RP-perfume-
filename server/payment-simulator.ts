@@ -83,7 +83,7 @@ const TEST_STC_OTP = "1234";
 
 // In-memory transaction store
 const transactions = new Map<string, Transaction>();
-const stcOtpSessions = new Map<string, { phone: string; otp: string; orderId: string; amount: number; expires: number }>();
+const stcOtpSessions = new Map<string, { phone: string; otp: string; orderId: string; amount: number; userId?: string; expires: number }>();
 
 // ──────────────────────────────────────────────
 // UTILITY FUNCTIONS
@@ -275,6 +275,8 @@ export async function initiateCardPayment(params: {
 export async function verify3DS(transactionId: string, otp: string): Promise<{
   success: boolean;
   transactionId: string;
+  orderId?: string;
+  amount?: number;
   error?: string;
   receipt?: TransactionReceipt;
 }> {
@@ -294,7 +296,13 @@ export async function verify3DS(transactionId: string, otp: string): Promise<{
   tx.updatedAt = new Date();
   tx.receipt = buildReceipt(tx);
 
-  return { success: true, transactionId, receipt: tx.receipt };
+  return {
+    success: true,
+    transactionId,
+    orderId: tx.orderId,
+    amount: tx.amount,
+    receipt: tx.receipt,
+  };
 }
 
 // ──────────────────────────────────────────────
@@ -305,6 +313,7 @@ export async function initiateSTPay(params: {
   orderId: string;
   amount: number;
   phone: string;
+  userId?: string;
 }): Promise<{ success: boolean; sessionToken?: string; error?: string }> {
 
   const phone = params.phone.replace(/\D/g, "");
@@ -323,6 +332,7 @@ export async function initiateSTPay(params: {
     otp: TEST_STC_OTP,
     orderId: params.orderId,
     amount: params.amount,
+    userId: params.userId,
     expires: Date.now() + 5 * 60 * 1000, // 5 minutes
   });
 
@@ -332,10 +342,14 @@ export async function initiateSTPay(params: {
 export async function verifySTCPay(params: {
   sessionToken: string;
   otp: string;
-}): Promise<{ success: boolean; transactionId?: string; error?: string; receipt?: TransactionReceipt }> {
+  userId?: string;
+}): Promise<{ success: boolean; transactionId?: string; orderId?: string; amount?: number; error?: string; receipt?: TransactionReceipt }> {
 
   const session = stcOtpSessions.get(params.sessionToken);
   if (!session) return { success: false, error: "جلسة STC Pay منتهية، أعد المحاولة" };
+  if (session.userId && session.userId !== params.userId) {
+    return { success: false, error: "الجلسة غير مرتبطة بهذا الحساب" };
+  }
   if (Date.now() > session.expires) {
     stcOtpSessions.delete(params.sessionToken);
     return { success: false, error: "انتهت صلاحية رمز التحقق" };
@@ -362,7 +376,7 @@ export async function verifySTCPay(params: {
   tx.receipt = buildReceipt(tx);
   transactions.set(txId, tx);
 
-  return { success: true, transactionId: txId, receipt: tx.receipt };
+  return { success: true, transactionId: txId, orderId: session.orderId, amount: session.amount, receipt: tx.receipt };
 }
 
 // ──────────────────────────────────────────────

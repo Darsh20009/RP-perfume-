@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useLocation } from "wouter";
 import { Layout } from "@/components/Layout";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryClient } from "@/lib/queryClient";
 import { useCart } from "@/hooks/use-cart";
 import { CheckCircle2, XCircle, Phone, RefreshCw, Shield, Clock, Smartphone } from "lucide-react";
 import { STCPayLogo } from "@/components/payment/PaymentBrands";
@@ -92,11 +92,6 @@ export default function STCCheckout() {
         setOtp(["", "", "", ""]);
         setTimeout(() => inputRefs.current[0]?.focus(), 100);
         return;
-      }
-      if (orderId) {
-        try {
-          await apiRequest("PATCH", `/api/orders/${orderId}`, { paymentStatus: "paid", paymentTransactionId: data.transactionId });
-        } catch { }
       }
       queryClient.invalidateQueries({ queryKey: ["/api/orders"] });
       clearCart();

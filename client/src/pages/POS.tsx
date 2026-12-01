@@ -290,7 +290,8 @@ export default function POS() {
           title: item.name
         })),
         total: (total + (total * 0.15)).toString(),
-        subtotal: total.toString(),
+        subtotal: subtotal.toFixed(2),
+        discountAmount: totalDiscount.toFixed(2),
         vatAmount: (total * 0.15).toString(),
         shippingCost: "0",
         shippingMethod: "pickup",

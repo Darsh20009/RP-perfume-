@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useLocation } from "wouter";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryClient } from "@/lib/queryClient";
 import { useCart } from "@/hooks/use-cart";
 import {
   ArrowRight, X, CheckCircle2, ChevronLeft,
@@ -95,25 +95,22 @@ export default function TamaraCheckout() {
     setStep("processing");
     try {
       await new Promise(r => setTimeout(r, 2000));
-      await fetch("/api/payments/tamara/confirm", {
+      const res = await fetch("/api/payments/tamara/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId }),
         credentials: "include",
       });
-      if (orderId) {
-        try {
-          await apiRequest("PATCH", `/api/orders/${orderId}`, {
-            paymentStatus: "paid",
-            paymentTransactionId: `TAMARA-${Date.now()}`,
-          });
-        } catch { }
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.success) {
+        setStep("cancelled");
+        return;
       }
       queryClient.invalidateQueries({ queryKey: ["/api/orders"] });
       clearCart();
       setStep("success");
     } catch {
-      setStep("success");
+      setStep("cancelled");
     }
   };
 

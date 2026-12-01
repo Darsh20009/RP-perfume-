@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
+import { insertOrderSchema } from "../shared/schema";
+
+test("online orders stay attached to the authenticated customer", () => {
+  const result = resolveOrderIdentity(
+    { id: "customer-1", role: "customer" },
+    { type: "online", userId: "customer-2" },
+  );
+
+  assert.deepEqual(result, { ok: true, type: "online", userId: "customer-1" });
+});
+
+test("customers cannot create POS orders", () => {
+  const result = resolveOrderIdentity(
+    { id: "customer-1", role: "customer" },
+    { type: "pos", userId: "customer-2" },
+  );
+
+  assert.deepEqual(result, { ok: false, reason: "pos_forbidden" });
+});
+
+test("authorized POS users can create an order for a selected customer", () => {
+  const result = resolveOrderIdentity(
+    { id: "cashier-1", role: "cashier", permissions: ["pos.access"] },
+    { type: "pos", userId: "customer-2" },
+  );
+
+  assert.deepEqual(result, {
+    ok: true,
+    type: "pos",
+    userId: "customer-2",
+    cashierId: "cashier-1",
+  });
+});
+
+test("customers cannot mark online gateway orders as paid", () => {
+  assert.deepEqual(resolveOrderSettlement("online", "tap"), {
+    ok: true,
+    status: "pending_payment",
+    paymentStatus: "pending",
+  });
+  assert.deepEqual(resolveOrderSettlement("online", "wallet"), {
+    ok: true,
+    status: "new",
+    paymentStatus: "paid",
+  });
+});
+
+test("POS settlement accepts only its supported methods", () => {
+  assert.deepEqual(resolveOrderSettlement("pos", "cash"), {
+    ok: true,
+    status: "completed",
+    paymentStatus: "paid",
+  });
+  assert.deepEqual(resolveOrderSettlement("pos", "tabby"), {
+    ok: false,
+    reason: "unsupported_pos_payment",
+  });
+});
+
+test("order quantities must be positive whole numbers", () => {
+  const order = {
+    userId: "customer-1",
+    total: "10",
+    subtotal: "10",
+    vatAmount: "1.30",
+    shippingCost: "0",
+    items: [{
+      productId: "product-1",
+      variantSku: "sku-1",
+      quantity: 1,
+      price: 10,
+      cost: 5,
+      title: "Test product",
+    }],
+    shippingMethod: "pickup",
+    paymentMethod: "cash",
+  };
+
+  assert.equal(insertOrderSchema.safeParse(order).success, true);
+  assert.equal(insertOrderSchema.safeParse({
+    ...order,
+    items: [{ ...order.items[0], quantity: -1 }],
+  }).success, false);
+  assert.equal(insertOrderSchema.safeParse({
+    ...order,
+    items: [{ ...order.items[0], quantity: 1.5 }],
+  }).success, false);
+});
+
+test("payment initiation is bound to the owner, method, pending state, and stored amount", () => {
+  const order = {
+    userId: "customer-1",
+    paymentMethod: "tabby",
+    status: "pending_payment",
+    paymentStatus: "pending",
+    total: "125.50",
+  };
+
+  assert.deepEqual(authorizeOrderPayment(
+    { id: "customer-1", role: "customer" },
+    order,
+    ["tabby"],
+    125.5,
+  ), { ok: true });
+  assert.deepEqual(authorizeOrderPayment(
+    { id: "customer-2", role: "customer" },
+    order,
+    ["tabby"],
+    125.5,
+  ), { ok: false, reason: "forbidden" });
+  assert.deepEqual(authorizeOrderPayment(
+    { id: "customer-1", role: "customer" },
+    order,
+    ["tabby"],
+    1,
+  ), { ok: false, reason: "amount_mismatch" });
+  assert.deepEqual(authorizeOrderPayment(
+    { id: "customer-1", role: "customer" },
+    { ...order, status: "new" },
+    ["tabby"],
+    125.5,
+  ), { ok: false, reason: "not_pending" });
+});

@@ -4,8 +4,13 @@
  * Goal: validate that the system can sustain 100k orders/hour
  *       (≈28 RPS sustained, with bursts up to ~120 RPS).
  *
- * Run:
- *   k6 run --env BASE=https://rfperfume.sa load-tests/checkout.js
+ * Run a read-only local browse test:
+ *   k6 run load-tests/checkout.js
+ *
+ * One checkout write is deliberately opt-in and restricted to local/Replit dev:
+ *   k6 run --env MODE=checkout --env ALLOW_TEST_ORDERS=1 \
+ *     --env TEST_USERNAME=... --env TEST_PASSWORD=... \
+ *     --env TEST_PRODUCT_ID=... --env TEST_VARIANT_SKU=... load-tests/checkout.js
  *
  * Stages:
  *   1. ramp 0 → 30 VU in 1m   (warm up cache + connection pool)
@@ -23,14 +28,42 @@ import http from "k6/http";
 import { check, sleep, group } from "k6";
 import { Rate, Trend } from "k6/metrics";
 
-const BASE = __ENV.BASE || "http://localhost:5000";
-const TEST_PHONE = __ENV.TEST_PHONE || "5500000001";
-const TEST_PASSWORD = __ENV.TEST_PASSWORD || "test1234";
+const BASE = __ENV.BASE || "http://127.0.0.1:5000";
+const MODE = __ENV.MODE || "browse";
+const TEST_USERNAME = __ENV.TEST_USERNAME || "";
+const TEST_PASSWORD = __ENV.TEST_PASSWORD || "";
+const TEST_PRODUCT_ID = __ENV.TEST_PRODUCT_ID || "";
+const TEST_VARIANT_SKU = __ENV.TEST_VARIANT_SKU || "";
+
+const host = BASE.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0].toLowerCase();
+const isLocal = ["localhost", "127.0.0.1", "::1"].includes(host);
+const isReplitDev = host.endsWith(".replit.dev");
+if (!isLocal && !isReplitDev) {
+  throw new Error("Load tests are restricted to localhost or a Replit development URL; production/staging hosts are blocked.");
+}
+if (MODE !== "browse" && MODE !== "checkout") {
+  throw new Error("MODE must be either 'browse' or 'checkout'.");
+}
+if (MODE === "checkout") {
+  if (__ENV.ALLOW_TEST_ORDERS !== "1") {
+    throw new Error("Checkout mode writes an order. Set ALLOW_TEST_ORDERS=1 only for a disposable development database.");
+  }
+  if (!TEST_USERNAME || !TEST_PASSWORD || !TEST_PRODUCT_ID || !TEST_VARIANT_SKU) {
+    throw new Error("Checkout mode requires TEST_USERNAME, TEST_PASSWORD, TEST_PRODUCT_ID and TEST_VARIANT_SKU.");
+  }
+}
 
 const errorRate = new Rate("errors");
 const checkoutLatency = new Trend("checkout_latency_ms");
 
-export const options = {
+export const options = MODE === "checkout" ? {
+  vus: 1,
+  iterations: 1,
+  thresholds: {
+    "http_req_duration{type:checkout}": ["p(95)<1500"],
+    "errors": ["rate<0.01"],
+  },
+} : {
   stages: [
     { duration: "1m",  target: 30  },
     { duration: "5m",  target: 30  },
@@ -46,12 +79,18 @@ export const options = {
 };
 
 function login(jar) {
-  const r = http.post(`${BASE}/api/login`, JSON.stringify({ phone: TEST_PHONE, password: TEST_PASSWORD }), {
+  const r = http.post(`${BASE}/api/auth/login`, JSON.stringify({ username: TEST_USERNAME, password: TEST_PASSWORD }), {
     headers: { "Content-Type": "application/json" },
     jar,
     tags: { type: "auth" },
   });
-  return r.status === 200;
+  if (r.status !== 200) return null;
+  try {
+    const user = r.json();
+    return user?.role === "customer" && user?.id ? user : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function () {
@@ -79,34 +118,52 @@ export default function () {
   });
 
   group("checkout", () => {
-    if (!login(jar)) {
-      // Login may fail in test env without seeded user — skip checkout
+    if (MODE !== "checkout") return;
+    const user = login(jar);
+    if (!user) {
+      errorRate.add(1);
       return;
     }
 
     const productsRes = http.get(`${BASE}/api/products`, { jar, tags: { type: "browse" } });
-    let firstProduct;
-    try { firstProduct = productsRes.json()[0]; } catch { return; }
-    if (!firstProduct?.variants?.[0]) return;
+    let products;
+    try { products = productsRes.json(); } catch { return; }
+    const product = products.find(item =>
+      String(item.id || item._id) === TEST_PRODUCT_ID &&
+      (item.variants || []).some(variant => variant.sku === TEST_VARIANT_SKU)
+    );
+    if (!product) {
+      errorRate.add(1);
+      return;
+    }
 
-    const variant = firstProduct.variants[0];
+    const variant = product.variants.find(item => item.sku === TEST_VARIANT_SKU);
+    const price = Number(variant.price) > 0 ? Number(variant.price) : Number(product.price);
+    const cost = Number(variant.cost) > 0 ? Number(variant.cost) : Number(product.cost) || 0;
+    if (!Number.isFinite(price) || price <= 0) {
+      errorRate.add(1);
+      return;
+    }
     const orderBody = {
+      userId: user.id,
       items: [{
-        productId: firstProduct.id || firstProduct._id,
+        productId: product.id || product._id,
         variantSku: variant.sku,
-        title: firstProduct.name,
+        title: product.name,
         quantity: 1,
-        price: Number(firstProduct.price),
+        price,
+        cost,
         color: variant.color,
         size: variant.size,
       }],
-      subtotal: Number(firstProduct.price),
-      vatAmount: Number((Number(firstProduct.price) * 0.15).toFixed(2)),
-      shippingCost: 0,
-      discountAmount: 0,
-      total: Number((Number(firstProduct.price) * 1.15).toFixed(2)),
+      subtotal: price.toFixed(2),
+      vatAmount: (price * 15 / 115).toFixed(2),
+      shippingCost: "0",
+      discountAmount: "0",
+      total: price.toFixed(2),
       paymentMethod: "cash",
-      deliveryAddress: "Riyadh — load test",
+      shippingMethod: "pickup",
+      deliveryAddress: "Development checkout test",
       type: "online",
     };
 

@@ -14,6 +14,7 @@ import crypto from "crypto";
 import { UserModel, NotificationModel, PushSubscriptionModel, ActivityLogModel, StoreSettingsModel, MailAccountModel, MailMessageModel } from "./models";
 import { encryptSecret, PROVIDER_PRESETS, testConnection as testInboxConnection, syncAccount as syncInboxAccount, setMessageFlags as setInboxFlags, deleteMessage as deleteInboxMessage, sendFromAccount as sendInboxMessage } from "./inbox";
 import { paymentGateway } from "./payments";
+import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
 import { fireNotify, fireNotifyAdmins, VAPID_PUBLIC_KEY } from "./notifications";
 import {
   initiateCardPayment, verify3DS, initiateSTPay, verifySTCPay,
@@ -29,7 +30,7 @@ import {
   isTabbyConfigured,
   createTabbyCheckout as realCreateTabbyCheckout,
   retrieveTabbyPayment, captureTabbyPayment,
-  getCachedPaymentId, rememberPaymentId
+  rememberPaymentId
 } from "./tabby";
 import {
   isTamaraConfigured,
@@ -133,6 +134,11 @@ const couponLimiter = rateLimit({
   message: { message: "محاولات تحقق من الكوبون كثيرة" },
   standardHeaders: true, legacyHeaders: false,
 });
+const roleCheckLimiter = rateLimit({
+  windowMs: 15 * 60_000, max: 30,
+  message: { message: "محاولات كثيرة، يرجى المحاولة لاحقاً" },
+  standardHeaders: true, legacyHeaders: false,
+});
 
 // ─── Bundle pricing helper ───
 // Greedy: applies the largest tier first, repeatedly, picking the cheapest items
@@ -231,6 +237,18 @@ async function dispatchOrderPaidSideEffects(orderId: string) {
     if (!wonRace) {
       console.log(`[PaidSideEffects] order ${orderId} already dispatched (lost race), skipping`);
       return;
+    }
+    if (order.userId) {
+      try {
+        const orderTotal = Number(order.total);
+        await storage.addUserLoyaltyEarnings(
+          String(order.userId),
+          Math.floor(orderTotal / 10),
+          orderTotal,
+        );
+      } catch (err: any) {
+        console.error(`[PaidSideEffects] loyalty update failed for ${orderId}:`, err?.message);
+      }
     }
     const orderRef = String(order.id || orderId).slice(-8).toUpperCase();
     const shortRef = String(order.id || orderId).slice(-6).toUpperCase();
@@ -430,7 +448,7 @@ export async function registerRoutes(
   app: Express
 ): Promise<Server> {
   // Public endpoint: check if phone belongs to a staff member (returns minimal info only)
-  app.get("/api/auth/check-role/:phone", async (req, res) => {
+  app.get("/api/auth/check-role/:phone", roleCheckLimiter, async (req, res) => {
     try {
       const { phone } = req.params;
       let cleanPhone = phone.replace(/\D/g, "");
@@ -438,7 +456,7 @@ export async function registerRoutes(
       if (cleanPhone.startsWith("0")) cleanPhone = cleanPhone.substring(1);
 
       if (cleanPhone.length < 8 || cleanPhone.length > 10) {
-        return res.json({ isStaff: false, role: "customer" });
+        return res.json({ isStaff: false });
       }
 
       const user = await UserModel.findOne({
@@ -452,13 +470,13 @@ export async function registerRoutes(
         ]
       }).select("role isActive").lean();
 
-      if (!user) return res.json({ isStaff: false, role: "customer" });
+      if (!user) return res.json({ isStaff: false });
 
       const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
       const isStaff = staffRoles.includes(user.role);
-      res.json({ isStaff, role: isStaff ? user.role : "customer" });
+      res.json({ isStaff });
     } catch (err) {
-      res.json({ isStaff: false, role: "customer" });
+      res.json({ isStaff: false });
     }
   });
 
@@ -707,6 +725,10 @@ ${allUrls.map(u => `  <url>
   // Admin Stats Dashboard
   app.get("/api/admin/stats", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    const statsUser = req.user as any;
+    if (statsUser.role !== "admin" && !statsUser.permissions?.includes("reports.view")) {
+      return res.sendStatus(403);
+    }
     try {
       const { OrderModel, ProductModel, UserModel: UM } = await import("./models");
       const now = new Date();
@@ -929,11 +951,21 @@ ${allUrls.map(u => `  <url>
   });
 
   // Products
+  const toPublicProduct = (product: any) => ({
+    ...product,
+    cost: "0",
+    aiNotes: "",
+    variants: (product.variants || []).map((variant: any) => ({
+      ...variant,
+      cost: 0,
+    })),
+  });
+
   app.get(api.products.list.path, cacheMiddleware({ ttlMs: 5 * 60_000, tags: ["products"] }), async (_req, res) => {
     try {
       const products = await storage.getProducts();
       res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
-      res.json(products);
+      res.json(products.map(toPublicProduct));
     } catch (err: any) {
       console.error("[API] products.list error:", err?.message);
       res.json([]);
@@ -945,15 +977,14 @@ ${allUrls.map(u => `  <url>
       const product = await storage.getProduct(req.params.id);
       if (!product) return res.status(404).json({ message: "Product not found" });
       res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
-      res.json(product);
+      res.json(toPublicProduct(product));
     } catch (err: any) {
       console.error("[API] products.get error:", err?.message);
       res.status(500).json({ message: "خطأ في جلب المنتج" });
     }
   });
 
-  app.post(api.products.create.path, async (req, res) => {
-    if (!req.isAuthenticated()) return res.sendStatus(401);
+  app.post(api.products.create.path, checkPermission("products.edit"), async (req, res) => {
     try {
       const parsed = insertProductSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1095,7 +1126,7 @@ ${allUrls.map(u => `  <url>
       //     here for instant UX.
       // ────────────────────────────────────────────────────────────────────
       const ONLINE_METHODS = new Set([
-        "tap", "paymob", "tabby", "tamara", "apple_pay", "stc_pay", "stc",
+        "tap", "paymob", "tabby", "tamara", "apple_pay", "card", "stc_pay", "stc",
       ]);
       const visible = (orders || []).filter((o: any) => {
         const method = String(o?.paymentMethod || "").toLowerCase();
@@ -1178,11 +1209,80 @@ ${allUrls.map(u => `  <url>
         return res.status(400).json({ message: "بيانات الطلب غير مكتملة أو غير صحيحة", details: parsed.error.issues });
       }
 
+      const actor = req.user as any;
+      const identity = resolveOrderIdentity(actor, parsed.data);
+      if (!identity.ok) {
+        return identity.reason === "pos_forbidden"
+          ? res.status(403).json({ message: "لا تملك صلاحية إنشاء طلب نقطة بيع" })
+          : res.sendStatus(401);
+      }
+      const orderOwner = await storage.getUser(identity.userId);
+      if (!orderOwner) return res.status(404).json({ message: "حساب العميل غير موجود" });
+      if (identity.userId !== String(actor.id || actor._id) && orderOwner.role !== "customer") {
+        return res.status(400).json({ message: "يجب اختيار حساب عميل صالح" });
+      }
+      if (identity.userId !== String(actor.id || actor._id) && (orderOwner as any).isActive === false) {
+        return res.status(404).json({ message: "حساب العميل غير موجود" });
+      }
+      const settlement = resolveOrderSettlement(identity.type, parsed.data.paymentMethod);
+      if (!settlement.ok) {
+        return res.status(400).json({ message: "طريقة الدفع غير مدعومة لنقطة البيع" });
+      }
+
+      const trustedItems: typeof parsed.data.items = [];
+      for (const item of parsed.data.items) {
+        const product = await storage.getProduct(item.productId).catch(() => undefined);
+        if (!product) return res.status(400).json({ message: "أحد المنتجات لم يعد متاحاً" });
+
+        const variant = (product.variants || []).find((candidate: any) => candidate.sku === item.variantSku);
+        const isDefaultVariant = item.variantSku === "default" || item.variantSku.startsWith("default-");
+        if (!variant && !isDefaultVariant) {
+          return res.status(400).json({ message: "خيار المنتج غير صالح، حدّث السلة" });
+        }
+
+        const variantPrice = Number((variant as any)?.price);
+        const productPrice = Number(product.price);
+        const authoritativePrice = Number.isFinite(variantPrice) && variantPrice > 0 ? variantPrice : productPrice;
+        const variantCost = Number((variant as any)?.cost);
+        const productCost = Number(product.cost);
+        const authoritativeCost = Number.isFinite(variantCost) && variantCost > 0 ? variantCost : productCost;
+        if (
+          !Number.isFinite(authoritativePrice) || authoritativePrice < 0 ||
+          !Number.isFinite(authoritativeCost) || authoritativeCost < 0
+        ) {
+          return res.status(500).json({ message: "تعذر التحقق من سعر المنتج" });
+        }
+        if (Math.abs(Number(item.price) - authoritativePrice) > 0.01) {
+          return res.status(409).json({ message: "تغيّر سعر أحد المنتجات؛ حدّث السلة قبل إتمام الطلب" });
+        }
+
+        trustedItems.push({
+          ...item,
+          price: authoritativePrice,
+          cost: authoritativeCost,
+          title: product.name,
+        });
+      }
+      const authoritativeSubtotal = Math.round(
+        trustedItems.reduce((sum, item) => sum + item.price * item.quantity, 0) * 100,
+      ) / 100;
+      if (!Number.isFinite(Number(parsed.data.subtotal)) || Math.abs(Number(parsed.data.subtotal) - authoritativeSubtotal) > 0.01) {
+        return res.status(409).json({ message: "تغيّرت أسعار السلة؛ حدّث الصفحة قبل إتمام الطلب" });
+      }
+      const submittedTotal = Number(parsed.data.total);
+      if (!Number.isFinite(submittedTotal) || submittedTotal < 0) {
+        return res.status(400).json({ message: "إجمالي الطلب غير صالح" });
+      }
+      const authoritativeCost = trustedItems.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+      parsed.data.netProfit = (submittedTotal - authoritativeCost).toFixed(2);
+      parsed.data.tapCommission = "0";
+      parsed.data.items = trustedItems as typeof parsed.data.items;
+
       // ── Server-trusted bundle pricing: recompute savings from cart items
       let bundleApplications: any[] = [];
       try {
         const activeBundles = await storage.getBundleOffers(true);
-        if (activeBundles.length > 0 && parsed.data.items?.length) {
+        if (identity.type === "online" && activeBundles.length > 0 && parsed.data.items?.length) {
           // Enrich items with categoryId for scope filtering
           const enriched = await Promise.all(parsed.data.items.map(async (it: any) => {
             const p = await storage.getProduct(it.productId).catch(() => null);
@@ -1191,8 +1291,8 @@ ${allUrls.map(u => `  <url>
           const calc = computeBundleSavings(enriched, activeBundles);
           if (calc.savings > 0) {
             bundleApplications = calc.applications;
-            // Reduce the order total by the calculated bundle savings
-            parsed.data.total = String(Math.max(0, Number(parsed.data.total) - calc.savings));
+            // Checkout already includes the bundle discount in its submitted total.
+            // Recomputing it here is for trusted metadata, not a second deduction.
             (parsed.data as any).bundleDiscount = calc.savings;
             (parsed.data as any).bundleApplications = calc.applications;
           }
@@ -1201,42 +1301,81 @@ ${allUrls.map(u => `  <url>
         console.error("[API] bundle calc on order failed:", e?.message);
       }
 
-      if (parsed.data.paymentMethod === "wallet" && parsed.data.userId) {
-        const user = await storage.getUser(parsed.data.userId);
-        if (user) {
-          const balance = Number(user.walletBalance || 0);
-          const orderTotal = Number(parsed.data.total);
-          if (balance < orderTotal) return res.status(400).json({ message: "رصيد المحفظة غير كافٍ" });
-          await storage.updateUserWallet(user.id, (balance - orderTotal).toString());
+      let walletDebitedAmount = 0;
+      const refundWalletDebit = async (description: string) => {
+        if (walletDebitedAmount <= 0) return;
+        const refundResult = await storage.adjustUserWalletBalance(identity.userId, walletDebitedAmount);
+        if (!refundResult.ok) throw new Error(`Wallet refund failed: ${refundResult.reason}`);
+        const refundedAmount = walletDebitedAmount;
+        walletDebitedAmount = 0;
+        await storage.createWalletTransaction({
+          userId: identity.userId,
+          amount: refundedAmount,
+          type: "refund",
+          description,
+        }).catch((err: any) => console.error("[API] wallet refund ledger failed:", err?.message));
+      };
+
+      if (parsed.data.paymentMethod === "wallet") {
+        const orderTotal = Number(parsed.data.total);
+        if (!Number.isFinite(orderTotal) || orderTotal <= 0) {
+          return res.status(400).json({ message: "إجمالي الطلب غير صالح" });
+        }
+        const debitResult = await storage.adjustUserWalletBalance(orderOwner.id, -orderTotal);
+        if (!debitResult.ok) {
+          if (debitResult.reason === "insufficient_balance") {
+            return res.status(400).json({ message: "رصيد المحفظة غير كافٍ" });
+          }
+          if (debitResult.reason === "missing_user") {
+            return res.status(404).json({ message: "حساب العميل غير موجود" });
+          }
+          return res.status(409).json({ message: "تعذر تحديث رصيد المحفظة؛ أعد المحاولة" });
+        }
+        walletDebitedAmount = orderTotal;
+        try {
           await storage.createWalletTransaction({
-            userId: user.id,
+            userId: orderOwner.id,
             amount: orderTotal,
             type: "withdrawal",
-            description: `دفع طلب POS #${new Date().getTime()}`,
+            description: `${identity.type === "pos" ? "دفع طلب POS" : "دفع طلب"} #${new Date().getTime()}`,
           });
+        } catch (err) {
+          await refundWalletDebit("استرداد خصم محفظة لم يكتمل").catch((refundErr: any) =>
+            console.error("[API] wallet debit rollback failed:", refundErr?.message),
+          );
+          throw err;
         }
       }
-      const user = req.user as any;
       let order;
       try {
         order = await storage.createOrder({
           ...parsed.data,
-          type: parsed.data.type || "online",
-          branchId: parsed.data.branchId || user.branchId,
-          cashierId: parsed.data.cashierId || user.id,
+          type: identity.type,
+          userId: identity.userId,
+          branchId: identity.type === "pos"
+            ? (actor.role === "admin" ? (parsed.data.branchId || actor.branchId) : (actor.branchId || "main"))
+            : undefined,
+          cashierId: identity.cashierId,
+          customerName: orderOwner.name || "",
+          customerPhone: orderOwner.phone || "",
+          status: settlement.status,
+          paymentStatus: settlement.paymentStatus,
+          pickupCode: undefined,
+          pickupVerified: false,
+          pickupVerifiedAt: undefined,
+          pickupVerifiedBy: undefined,
+          customerOnWay: false,
+          customerOnWayAt: undefined,
+          customerOnWayEtaMin: undefined,
+          shippingProvider: undefined,
+          trackingNumber: undefined,
+          returnRequest: { status: "none" },
         });
       } catch (e: any) {
+        await refundWalletDebit("استرداد قيمة طلب لم يتم إنشاؤه").catch((refundErr: any) =>
+          console.error("[API] wallet order rollback failed:", refundErr?.message),
+        );
         if (e?.code === "OUT_OF_STOCK") {
-          // Refund the wallet if we already debited it above
-          if (parsed.data.paymentMethod === "wallet" && parsed.data.userId) {
-            try {
-              const u = await storage.getUser(parsed.data.userId);
-              if (u) {
-                const restored = (Number(u.walletBalance || 0) + Number(parsed.data.total)).toString();
-                await storage.updateUserWallet(u.id, restored);
-              }
-            } catch {}
-          }
           const msg = e.branchStock
             ? "هذا المنتج غير متوفر في الفرع المختار — يرجى اختيار فرع آخر أو التوصيل"
             : "نفدت كمية أحد المنتجات قبل إتمام الطلب";
@@ -1244,6 +1383,7 @@ ${allUrls.map(u => `  <url>
         }
         throw e;
       }
+      walletDebitedAmount = 0;
 
       // ── Track bundle offer usage (one increment per applied tier)
       if (bundleApplications.length > 0) {
@@ -1260,7 +1400,7 @@ ${allUrls.map(u => `  <url>
       // we must NOT send "تم استلام طلبك" / "طلب جديد" / invoices / confirmation emails until
       // the gateway webhook confirms payment. Otherwise customers and admins see a confirmed
       // order before the payment was even attempted.
-      const GATEWAY_METHODS = ["tap", "apple_pay", "tabby", "tamara"];
+      const GATEWAY_METHODS = ["tap", "apple_pay", "card", "stc_pay", "tabby", "tamara"];
       const isAwaitingGatewayPayment =
         order.status === "pending_payment" &&
         GATEWAY_METHODS.includes(order.paymentMethod);
@@ -3768,24 +3908,22 @@ ${allUrls.map(u => `  <url>
       }
       const u = req.user as any;
 
-      // SECURITY: Verify the order exists, belongs to the requesting user, and that
-      // the requested amount matches the stored order total. Without this, any
-      // authenticated user could pass another user's orderId (IDOR) to overwrite
-      // their paymobOrderId binding or trigger a checkout session against it.
-      // Admin/cashier roles may initiate on behalf of any order (POS flow).
       const order = await storage.getOrder(String(orderId));
       if (!order) {
         return res.status(404).json({ success: false, error: "الطلب غير موجود" });
       }
-      const isPrivileged = ["admin", "assistant_manager", "cashier", "support", "tech_support", "branch_manager", "branch_assistant"].includes(String(u?.role || ""));
-      if (!isPrivileged && String((order as any).userId) !== String(u?.id)) {
+      const paymentAuthorization = authorizeOrderPayment(u, order as any, ["tap", "apple_pay"], Number(amount));
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "forbidden") {
         return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
       }
-      const expected = Number((order as any).total || 0);
-      if (expected > 0 && Math.abs(expected - Number(amount)) > 0.01) {
-        console.warn(`[Paymob initiate] amount mismatch for order ${orderId}: stored=${expected}, requested=${amount}`);
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "amount_mismatch") {
+        console.warn(`[Paymob initiate] amount mismatch for order ${orderId}`);
         return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
       }
+      if (!paymentAuthorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
+      const expected = Number((order as any).total);
 
       const origin =
         (process.env.REPLIT_DOMAINS ? `https://${process.env.REPLIT_DOMAINS.split(",")[0]}` : "") ||
@@ -3804,8 +3942,12 @@ ${allUrls.map(u => `  <url>
       if (paymobMode() === "intention") {
         result = await initiatePaymobIntention({
           merchantOrderId: String(orderId),
-          amount: Number(amount),
-          items: items || [],
+           amount: expected,
+           items: (order.items || []).map((item: any) => ({
+             title: item.title || "",
+             price: Number(item.price) || 0,
+             quantity: Number(item.quantity) || 1,
+           })),
           customer,
           notificationUrl: `${origin}/api/paymob/callback`,
           redirectionUrl: `${origin}/api/paymob/callback?merchant_order_id=${encodeURIComponent(String(orderId))}`,
@@ -3813,8 +3955,12 @@ ${allUrls.map(u => `  <url>
       } else {
         result = await initiatePaymobPayment({
           merchantOrderId: String(orderId),
-          amount: Number(amount),
-          items: items || [],
+           amount: expected,
+           items: (order.items || []).map((item: any) => ({
+             title: item.title || "",
+             price: Number(item.price) || 0,
+             quantity: Number(item.quantity) || 1,
+           })),
           customer,
         });
       }
@@ -3995,25 +4141,63 @@ ${allUrls.map(u => `  <url>
   // Initiate card payment
   app.post("/api/pay/card", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "محاكاة الدفع متاحة في بيئة الاختبار فقط" });
+    }
     try {
       const { orderId, amount, cardNumber, cardHolderName, expiryMonth, expiryYear, cvv } = req.body;
       if (!orderId || !amount || !cardNumber || !cvv) {
         return res.status(400).json({ success: false, error: "بيانات البطاقة ناقصة" });
       }
+      const u = req.user as any;
+      const order = await storage.getOrder(String(orderId));
+      if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+      const authorization = authorizeOrderPayment(u, order as any, ["card"], Number(amount));
+      if (!authorization.ok && authorization.reason === "forbidden") {
+        return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
+      }
+      if (!authorization.ok && authorization.reason === "amount_mismatch") {
+        return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
+      }
+      if (!authorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
+      const expected = Number((order as any).total);
       // Simulate realistic processing delay
       await new Promise(r => setTimeout(r, 1800 + Math.random() * 1200));
-      const result = await initiateCardPayment({ orderId, amount, cardNumber, cardHolderName, expiryMonth, expiryYear, cvv }) as any;
+      const result = await initiateCardPayment({
+        orderId: String(orderId),
+        amount: expected,
+        cardNumber,
+        cardHolderName,
+        expiryMonth,
+        expiryYear,
+        cvv,
+      }) as any;
 
       // If card charged directly without 3DS, send payment confirmation
       if (result.success && !result.requires3DS) {
         try {
-          const u = req.user as any;
-          if (u?.email) {
+          await storage.updateOrder(String(orderId), {
+            paymentStatus: "paid",
+            paymentTransactionId: result.transactionId,
+          } as any);
+          if (order.status === "pending_payment") {
+            await storage.updateOrderStatus(String(orderId), "new" as any);
+          }
+          await dispatchOrderPaidSideEffects(String(orderId));
+        } catch (e: any) {
+          console.error("[API] Card succeeded but order settlement failed:", e?.message);
+          return res.status(500).json({ success: false, error: "تعذر تسجيل الدفع على الطلب" });
+        }
+        try {
+          const orderCustomer = await storage.getUser(String((order as any).userId));
+          if (orderCustomer?.email) {
             await sendPaymentConfirmationEmail({
-              to: u.email,
-              customerName: u.name || "عزيزي العميل",
+              to: orderCustomer.email,
+              customerName: orderCustomer.name || "عزيزي العميل",
               orderRef: String(orderId).slice(-8).toUpperCase(),
-              amount: Number(amount),
+              amount: expected,
               paymentMethod: "card",
               transactionId: result.transactionId,
               authCode: result.authCode,
@@ -4032,6 +4216,9 @@ ${allUrls.map(u => `  <url>
   // Verify 3DS OTP
   app.post("/api/pay/card/3ds", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "محاكاة الدفع متاحة في بيئة الاختبار فقط" });
+    }
     try {
       const { transactionId, otp } = req.body;
       if (!transactionId || !otp) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
@@ -4040,14 +4227,34 @@ ${allUrls.map(u => `  <url>
 
       // Send payment confirmation email on success
       if (result.success) {
+        const u = req.user as any;
+        const order = await storage.getOrder(String(result.orderId || ""));
+        if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+        const authorization = authorizeOrderPayment(u, order as any, ["card"], Number(result.amount));
+        if (!authorization.ok) {
+          return authorization.reason === "forbidden"
+            ? res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" })
+            : res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+        }
         try {
-          const u = req.user as any;
-          if (u?.email) {
+          await storage.updateOrder(String(result.orderId), {
+            paymentStatus: "paid",
+            paymentTransactionId: result.transactionId,
+          } as any);
+          await storage.updateOrderStatus(String(result.orderId), "new" as any);
+          await dispatchOrderPaidSideEffects(String(result.orderId));
+        } catch (e: any) {
+          console.error("[API] 3DS succeeded but order settlement failed:", e?.message);
+          return res.status(500).json({ success: false, error: "تعذر تسجيل الدفع على الطلب" });
+        }
+        try {
+          const orderCustomer = await storage.getUser(String((order as any).userId));
+          if (orderCustomer?.email) {
             await sendPaymentConfirmationEmail({
-              to: u.email,
-              customerName: u.name || "عزيزي العميل",
-              orderRef: result.orderId ? String(result.orderId).slice(-8).toUpperCase() : transactionId.slice(-8).toUpperCase(),
-              amount: result.amount || 0,
+              to: orderCustomer.email,
+              customerName: orderCustomer.name || "عزيزي العميل",
+              orderRef: String(result.orderId).slice(-8).toUpperCase(),
+              amount: Number(result.amount) || 0,
               paymentMethod: "card",
               transactionId: result.transactionId || transactionId,
               authCode: result.authCode,
@@ -4066,11 +4273,32 @@ ${allUrls.map(u => `  <url>
   // Initiate STC Pay (sends OTP)
   app.post("/api/pay/stc/initiate", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "محاكاة الدفع متاحة في بيئة الاختبار فقط" });
+    }
     try {
       const { orderId, amount, phone } = req.body;
       if (!orderId || !amount || !phone) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
+      const u = req.user as any;
+      const order = await storage.getOrder(String(orderId));
+      if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+      const authorization = authorizeOrderPayment(u, order as any, ["stc_pay"], Number(amount));
+      if (!authorization.ok && authorization.reason === "forbidden") {
+        return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
+      }
+      if (!authorization.ok && authorization.reason === "amount_mismatch") {
+        return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
+      }
+      if (!authorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
       await new Promise(r => setTimeout(r, 1000));
-      const result = await initiateSTPay({ orderId, amount, phone });
+      const result = await initiateSTPay({
+        orderId: String(orderId),
+        amount: Number((order as any).total),
+        phone,
+        userId: String(u.id || u._id),
+      });
       res.json(result);
     } catch (err: any) {
       console.error("[API] pay.stc.initiate error:", err?.message);
@@ -4081,24 +4309,48 @@ ${allUrls.map(u => `  <url>
   // Verify STC Pay OTP
   app.post("/api/pay/stc/verify", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "محاكاة الدفع متاحة في بيئة الاختبار فقط" });
+    }
     try {
-      const { sessionToken, otp, orderId, amount } = req.body;
+      const { sessionToken, otp } = req.body;
       if (!sessionToken || !otp) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
       await new Promise(r => setTimeout(r, 1000));
-      const result = await verifySTCPay({ sessionToken, otp }) as any;
+      const u = req.user as any;
+      const result = await verifySTCPay({
+        sessionToken,
+        otp,
+        userId: String(u.id || u._id),
+      }) as any;
 
       if (result.success) {
+        const order = await storage.getOrder(String(result.orderId || ""));
+        if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+        const authorization = authorizeOrderPayment(u, order as any, ["stc_pay"], Number(result.amount));
+        if (!authorization.ok) {
+          return authorization.reason === "forbidden"
+            ? res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" })
+            : res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+        }
+        await storage.updateOrder(String(result.orderId), {
+          paymentStatus: "paid",
+          paymentTransactionId: result.transactionId,
+        } as any);
+        if (order.status === "pending_payment") {
+          await storage.updateOrderStatus(String(result.orderId), "new" as any);
+        }
+        await dispatchOrderPaidSideEffects(String(result.orderId));
+
         try {
-          const u = req.user as any;
-          if (u?.email) {
+          const orderCustomer = await storage.getUser(String((order as any).userId));
+          if (orderCustomer?.email) {
             await sendPaymentConfirmationEmail({
-              to: u.email,
-              customerName: u.name || "عزيزي العميل",
-              orderRef: orderId ? String(orderId).slice(-8).toUpperCase() : sessionToken.slice(-8).toUpperCase(),
-              amount: amount || result.amount || 0,
+              to: orderCustomer.email,
+              customerName: orderCustomer.name || "عزيزي العميل",
+              orderRef: String(result.orderId).slice(-8).toUpperCase(),
+              amount: Number(result.amount) || 0,
               paymentMethod: "stc_pay",
               transactionId: result.transactionId || sessionToken,
-              authCode: result.authCode,
             });
           }
         } catch (e: any) { console.error("[EMAIL] Payment confirm stc:", e?.message); }
@@ -4114,20 +4366,50 @@ ${allUrls.map(u => `  <url>
   // Apple Pay
   app.post("/api/pay/apple-pay", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "محاكاة الدفع متاحة في بيئة الاختبار فقط" });
+    }
     try {
       const { orderId, amount } = req.body;
       if (!orderId || !amount) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
-      const result = await processApplePay({ orderId, amount }) as any;
+      const u = req.user as any;
+      const order = await storage.getOrder(String(orderId));
+      if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+      const authorization = authorizeOrderPayment(u, order as any, ["apple_pay"], Number(amount));
+      if (!authorization.ok && authorization.reason === "forbidden") {
+        return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
+      }
+      if (!authorization.ok && authorization.reason === "amount_mismatch") {
+        return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
+      }
+      if (!authorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
+      const expected = Number((order as any).total);
+      const result = await processApplePay({ orderId: String(orderId), amount: expected }) as any;
 
       if (result.success) {
         try {
-          const u = req.user as any;
-          if (u?.email) {
+          await storage.updateOrder(String(orderId), {
+            paymentStatus: "paid",
+            paymentTransactionId: result.transactionId,
+          } as any);
+          if (order.status === "pending_payment") {
+            await storage.updateOrderStatus(String(orderId), "new" as any);
+          }
+          await dispatchOrderPaidSideEffects(String(orderId));
+        } catch (e: any) {
+          console.error("[API] Apple Pay succeeded but order settlement failed:", e?.message);
+          return res.status(500).json({ success: false, error: "تعذر تسجيل الدفع على الطلب" });
+        }
+        try {
+          const orderCustomer = await storage.getUser(String((order as any).userId));
+          if (orderCustomer?.email) {
             await sendPaymentConfirmationEmail({
-              to: u.email,
-              customerName: u.name || "عزيزي العميل",
+              to: orderCustomer.email,
+              customerName: orderCustomer.name || "عزيزي العميل",
               orderRef: String(orderId).slice(-8).toUpperCase(),
-              amount: Number(amount),
+              amount: expected,
               paymentMethod: "apple_pay",
               transactionId: result.transactionId,
               authCode: result.authCode,
@@ -4151,18 +4433,22 @@ ${allUrls.map(u => `  <url>
       const { orderId, amount, customer, installments, items, shipping } = req.body;
       if (!orderId || !amount) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
 
-      // SECURITY: ownership + amount binding (same model as /api/paymob/initiate)
       const u = req.user as any;
       const order = await storage.getOrder(String(orderId));
       if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
-      const isPrivileged = ["admin", "assistant_manager", "cashier", "support", "tech_support", "branch_manager", "branch_assistant"].includes(String(u?.role || ""));
-      if (!isPrivileged && String((order as any).userId) !== String(u?.id)) {
+      const paymentAuthorization = authorizeOrderPayment(u, order as any, ["tamara"], Number(amount));
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "forbidden") {
         return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
       }
-      const expected = Number((order as any).total || 0);
-      if (expected > 0 && Math.abs(expected - Number(amount)) > 0.01) {
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "amount_mismatch") {
         return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
       }
+      if (!paymentAuthorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
+      const expected = Number((order as any).total);
+      const orderCustomer = await storage.getUser(String((order as any).userId));
+      if (!orderCustomer) return res.status(404).json({ success: false, error: "حساب العميل غير موجود" });
 
       if (isTamaraConfigured()) {
         const origin =
@@ -4171,10 +4457,21 @@ ${allUrls.map(u => `  <url>
           `${req.protocol}://${req.get("host")}`;
         const result = await realCreateTamaraCheckout({
           orderId: String(orderId),
-          amount: Number(amount),
-          customer: customer || { name: "Customer", phone: "", email: "" },
-          items,
-          shipping,
+          amount: expected,
+          customer: {
+            name: orderCustomer.name || "عميل",
+            phone: orderCustomer.phone || "",
+            email: orderCustomer.email || "",
+          },
+          items: (order.items || []).map((item: any) => ({
+            title: item.title || "",
+            price: Number(item.price) || 0,
+            quantity: Number(item.quantity) || 1,
+          })),
+          shipping: {
+            address: (order as any).deliveryAddress || "",
+            city: (order as any).shippingAddress?.city || "",
+          },
           installments: installments || 4,
           origin,
           lang: "ar",
@@ -4410,6 +4707,23 @@ ${allUrls.map(u => `  <url>
       const { orderId, amount, customer, items, shipping } = req.body;
       if (!orderId || !amount) return res.status(400).json({ success: false, error: "بيانات ناقصة" });
 
+      const u = req.user as any;
+      const order = await storage.getOrder(String(orderId));
+      if (!order) return res.status(404).json({ success: false, error: "الطلب غير موجود" });
+      const paymentAuthorization = authorizeOrderPayment(u, order as any, ["tabby"], Number(amount));
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "forbidden") {
+        return res.status(403).json({ success: false, error: "غير مصرح بالدفع لهذا الطلب" });
+      }
+      if (!paymentAuthorization.ok && paymentAuthorization.reason === "amount_mismatch") {
+        return res.status(400).json({ success: false, error: "قيمة الدفع لا تطابق إجمالي الطلب" });
+      }
+      if (!paymentAuthorization.ok) {
+        return res.status(409).json({ success: false, error: "الطلب ليس بانتظار هذا الدفع" });
+      }
+      const expected = Number((order as any).total);
+      const orderCustomer = await storage.getUser(String((order as any).userId));
+      if (!orderCustomer) return res.status(404).json({ success: false, error: "حساب العميل غير موجود" });
+
       if (isTabbyConfigured()) {
         // Build origin (prefer public host, fallback to request)
         const origin =
@@ -4418,11 +4732,22 @@ ${allUrls.map(u => `  <url>
           `${req.protocol}://${req.get("host")}`;
 
         const result = await realCreateTabbyCheckout({
-          orderId,
-          amount: Number(amount),
-          customer: customer || { name: "Customer", phone: "", email: "" },
-          items,
-          shipping,
+          orderId: String(orderId),
+          amount: expected,
+          customer: {
+            name: orderCustomer.name || "عميل",
+            phone: orderCustomer.phone || "",
+            email: orderCustomer.email || "",
+          },
+          items: (order.items || []).map((item: any) => ({
+            title: item.title || "",
+            price: Number(item.price) || 0,
+            quantity: Number(item.quantity) || 1,
+          })),
+          shipping: {
+            address: (order as any).deliveryAddress || "",
+            city: (order as any).shippingAddress?.city || "",
+          },
           origin,
           lang: "ar",
         });
@@ -4443,27 +4768,7 @@ ${allUrls.map(u => `  <url>
   });
 
   app.post("/api/payments/tabby/confirm", async (req, res) => {
-    try {
-      const { sessionId, paymentId, orderId } = req.body;
-      if (!sessionId && !paymentId && !orderId) return res.status(400).json({ success: false });
-
-      // Real Tabby: verify status with their API; auto-capture if AUTHORIZED.
-      if (isTabbyConfigured() && (paymentId || orderId)) {
-        const pid = paymentId || (orderId ? getCachedPaymentId(orderId) : undefined);
-        if (!pid) return res.json({ success: false, error: "payment_not_found" });
-        const r = await retrieveTabbyPayment(pid);
-        if (!r.ok) return res.json({ success: false, error: r.error });
-        if (r.status === "AUTHORIZED") {
-          await captureTabbyPayment(pid, r.amount || 0);
-          return res.json({ success: true, status: "CAPTURED", paymentId: pid });
-        }
-        return res.json({ success: r.status === "CLOSED", status: r.status, paymentId: pid });
-      }
-
-      return res.status(410).json({ success: false, error: "simulator_disabled" });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    return res.status(410).json({ success: false, error: "simulator_disabled" });
   });
 
   // Tabby return URL (where Tabby redirects the customer after success/cancel/failure)
@@ -4471,46 +4776,38 @@ ${allUrls.map(u => `  <url>
     const orderId = String(req.query.orderId || "");
     const status = String(req.query.status || "");
     const tabbyPaymentId = String(req.query.payment_id || "");
+    let paymentSettled = false;
     try {
-      if (tabbyPaymentId && orderId) rememberPaymentId(orderId, tabbyPaymentId);
-
       if (status === "success" && tabbyPaymentId && orderId && isTabbyConfigured()) {
         const r = await retrieveTabbyPayment(tabbyPaymentId);
         if (r.ok && r.status === "AUTHORIZED") {
-          // SECURITY: Bind the retrieved Tabby payment to the orderId in the URL.
-          // The query string (orderId, payment_id) is user-controlled; without
-          // this check, an attacker could pair a real payment_id from their own
-          // checkout with a victim's orderId and mark it paid.
-          // Tabby returns the original `order.reference_id` we sent at checkout
-          // creation (in tabby.ts line 84) — it must match the orderId here.
           const refId = String((r.data as any)?.order?.reference_id || "");
-          if (refId && refId !== orderId) {
-            console.warn(
-              `[Tabby return] reference_id mismatch — payment ${tabbyPaymentId} belongs to ${refId}, not ${orderId}; refusing to mark paid`
-            );
+          const order = await storage.getOrder(orderId);
+          const expectedAmount = Number((order as any)?.total);
+          const receivedAmount = Number(r.amount);
+          if (!refId || refId !== orderId) {
+            console.warn("[Tabby return] reference_id mismatch; refusing to settle payment");
+          } else if (
+            !order ||
+            order.paymentMethod !== "tabby" ||
+            order.status !== "pending_payment" ||
+            order.paymentStatus !== "pending" ||
+            !Number.isFinite(expectedAmount) ||
+            expectedAmount <= 0 ||
+            !Number.isFinite(receivedAmount) ||
+            receivedAmount <= 0 ||
+            Math.abs(expectedAmount - receivedAmount) > 0.01
+          ) {
+            console.warn("[Tabby return] order state or amount mismatch; refusing to settle payment");
           } else {
-            // Optional: also validate the captured amount equals the order total
-            // to defend against partial-amount paid-through tricks.
-            let amountOk = true;
-            try {
-              const ord = await storage.getOrder(orderId);
-              if (ord && Number(ord.total) > 0 && r.amount && Math.abs(Number(ord.total) - r.amount) > 0.01) {
-                console.warn(
-                  `[Tabby return] amount mismatch — order ${orderId} total=${ord.total}, payment=${r.amount}; refusing to mark paid`
-                );
-                amountOk = false;
-              }
-            } catch {}
-            if (amountOk) {
-              await captureTabbyPayment(tabbyPaymentId, r.amount || 0);
-              try {
-                await storage.updateOrder(orderId, { paymentStatus: "paid", paymentTransactionId: tabbyPaymentId } as any);
-                const ord = await storage.getOrder(orderId);
-                if (ord && ord.status === "pending_payment") {
-                  await storage.updateOrderStatus(orderId, "new" as any);
-                }
-                await dispatchOrderPaidSideEffects(orderId);
-              } catch {}
+            const capture = await captureTabbyPayment(tabbyPaymentId, expectedAmount);
+            if (capture.ok) {
+              await storage.updateOrder(orderId, { paymentStatus: "paid", paymentTransactionId: tabbyPaymentId } as any);
+              await storage.updateOrderStatus(orderId, "new" as any);
+              await dispatchOrderPaidSideEffects(orderId);
+              paymentSettled = true;
+            } else {
+              console.warn("[Tabby return] capture failed; order remains pending");
             }
           }
         }
@@ -4520,7 +4817,7 @@ ${allUrls.map(u => `  <url>
     }
     // Always redirect the customer back to the in-app status page
     let path: string;
-    if (status === "success") {
+    if (paymentSettled) {
       let inst = 0;
       try {
         const ord = await storage.getOrder(orderId);
@@ -4528,6 +4825,8 @@ ${allUrls.map(u => `  <url>
       } catch {}
       const instQ = inst > 0 ? `&inst=${inst}` : "";
       path = `/orders/${encodeURIComponent(orderId)}/success?paid=tabby${instQ}`;
+    } else if (status === "success" && orderId) {
+      path = `/orders/${encodeURIComponent(orderId)}?tabby=pending`;
     } else {
       path = `/cart?canceled=1&via=tabby`;
     }
@@ -4600,50 +4899,64 @@ ${allUrls.map(u => `  <url>
 
       if (!paymentId || !orderRef) return res.status(200).json({ received: true });
 
-      rememberPaymentId(orderRef, paymentId);
-
-      // SECURITY: Even though the webhook body is signature-verified, our checkout
-      // creation endpoint accepts the orderId/amount from the client. Re-validate
-      // that the amount Tabby reports matches our stored order total before
-      // marking it paid (defense-in-depth against tampered checkout requests).
-      const markOrderPaidIfAmountMatches = async (webhookAmount: number) => {
+      const getMatchingPendingOrder = async (webhookAmount: number) => {
         const ord = await storage.getOrder(orderRef);
         if (!ord) {
           console.warn(`[Tabby webhook] order ${orderRef} not found — skipping`);
-          return;
+          return undefined;
         }
-        const expected = Number(ord.total || 0);
-        if (expected > 0 && webhookAmount > 0 && Math.abs(expected - webhookAmount) > 0.01) {
-          console.warn(
-            `[Tabby webhook] amount mismatch — order ${orderRef} total=${expected}, payment=${webhookAmount}; refusing to mark paid`
-          );
-          return;
+        const expected = Number(ord.total);
+        if (
+          ord.paymentMethod !== "tabby" ||
+          ord.status !== "pending_payment" ||
+          ord.paymentStatus !== "pending" ||
+          !Number.isFinite(expected) ||
+          expected <= 0 ||
+          !Number.isFinite(webhookAmount) ||
+          webhookAmount <= 0 ||
+          Math.abs(expected - webhookAmount) > 0.01
+        ) {
+          console.warn(`[Tabby webhook] order state or amount mismatch for ${orderRef}; refusing to settle`);
+          return undefined;
         }
+        return ord;
+      };
+
+      const markOrderPaid = async (order: any) => {
         await storage.updateOrder(orderRef, { paymentStatus: "paid", paymentTransactionId: paymentId } as any);
-        if (ord.status === "pending_payment") {
-          await storage.updateOrderStatus(orderRef, "new" as any);
-        }
+        await storage.updateOrderStatus(orderRef, "new" as any);
         await dispatchOrderPaidSideEffects(String(orderRef));
       };
 
       if (status === "AUTHORIZED") {
         const amount = parseFloat(evt?.amount || "0");
         try {
-          await markOrderPaidIfAmountMatches(amount);
-          // Capture only after we've confirmed the order/amount binding is valid.
-          if (amount > 0) await captureTabbyPayment(paymentId, amount);
+          const order = await getMatchingPendingOrder(amount);
+          if (!order) return res.status(200).json({ received: true });
+          const capture = await captureTabbyPayment(paymentId, Number(order.total));
+          if (!capture.ok) {
+            console.warn(`[Tabby webhook] capture failed for ${orderRef}; order remains pending`);
+            return res.status(200).json({ received: true });
+          }
+          await markOrderPaid(order);
         } catch (e: any) {
           console.error("[Tabby webhook] AUTHORIZED handling error:", e?.message);
         }
       } else if (status === "CLOSED") {
         try {
           const amount = parseFloat(evt?.amount || "0");
-          await markOrderPaidIfAmountMatches(amount);
+          const order = await getMatchingPendingOrder(amount);
+          if (order) await markOrderPaid(order);
         } catch (e: any) {
           console.error("[Tabby webhook] CLOSED handling error:", e?.message);
         }
       } else if (status === "REJECTED" || status === "EXPIRED") {
-        try { await storage.updateOrder(orderRef, { paymentStatus: "failed" } as any); } catch {}
+        try {
+          const order = await storage.getOrder(orderRef);
+          if (order?.paymentMethod === "tabby" && order.status === "pending_payment" && order.paymentStatus === "pending") {
+            await storage.updateOrder(orderRef, { paymentStatus: "failed" } as any);
+          }
+        } catch {}
       }
 
       res.status(200).json({ received: true });

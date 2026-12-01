@@ -7,7 +7,7 @@ import { ThreeDSModal } from "@/components/payment/ThreeDSModal";
 import { ApplePayButton } from "@/components/payment/ApplePayButton";
 import { CardBrandsLogo, ApplePayLogo } from "@/components/payment/PaymentBrands";
 import { Lock, CheckCircle2, XCircle, ChevronRight } from "lucide-react";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryClient } from "@/lib/queryClient";
 import { useCart } from "@/hooks/use-cart";
 import { RiyalSign } from "@/components/RiyalSign";
 
@@ -49,11 +49,6 @@ export default function PaymentGateway() {
 
   const handlePaymentSuccess = async (txId: string, rxpt: any) => {
     setReceipt(rxpt);
-    if (orderId) {
-      try {
-        await apiRequest("PATCH", `/api/orders/${orderId}`, { paymentStatus: "paid", paymentTransactionId: txId });
-      } catch { }
-    }
     queryClient.invalidateQueries({ queryKey: ["/api/orders"] });
     clearCart();
     setState("success");

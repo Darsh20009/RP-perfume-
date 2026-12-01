@@ -14,6 +14,17 @@ export function useProducts() {
   });
 }
 
+export function useAdminProducts() {
+  return useQuery({
+    queryKey: ["/api/admin/products"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/products", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch admin products");
+      return res.json();
+    },
+  });
+}
+
 export function useProduct(id: string) {
   return useQuery({
     queryKey: [api.products.get.path, id],
@@ -47,6 +58,7 @@ export function useCreateProduct() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [api.products.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/products"] });
       toast({ title: "تم إضافة المنتج بنجاح", description: "تمت إضافة المنتج إلى الكتالوج." });
     },
   });

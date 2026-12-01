@@ -10,9 +10,14 @@ export interface IStorage {
   updateUserPassword(id: string, password: string): Promise<void>;
   createUser(user: InsertUser): Promise<User>;
   updateUser(id: string, update: Partial<InsertUser>): Promise<User>;
+  addUserLoyaltyEarnings(id: string, points: number, totalSpent: number): Promise<void>;
   deleteUser(id: string): Promise<void>;
   updateUserAddresses(id: string, addresses: any[]): Promise<User>;
   updateUserWallet(id: string, newBalance: string): Promise<User>;
+  adjustUserWalletBalance(id: string, delta: number): Promise<
+    { ok: true; balance: number } |
+    { ok: false; reason: "missing_user" | "invalid_balance" | "insufficient_balance" | "conflict" }
+  >;
   
   // Invoices
   getInvoices(userId?: string): Promise<Invoice[]>;
@@ -220,6 +225,12 @@ export class MongoDBStorage implements IStorage {
     return { ...user, id: user._id.toString(), permissions: user.permissions || [] };
   }
 
+  async addUserLoyaltyEarnings(id: string, points: number, totalSpent: number): Promise<void> {
+    await UserModel.findByIdAndUpdate(id, {
+      $inc: { loyaltyPoints: points, totalSpent },
+    });
+  }
+
   async resetUserPassword(id: string, password: string): Promise<void> {
     await UserModel.findByIdAndUpdate(id, { password });
   }
@@ -252,6 +263,42 @@ export class MongoDBStorage implements IStorage {
     const user = await UserModel.findByIdAndUpdate(id, { walletBalance: newBalance }, { new: true }).lean();
     if (!user) throw new Error("User not found");
     return { ...user, id: user._id.toString() };
+  }
+
+  async adjustUserWalletBalance(id: string, delta: number) {
+    if (!Number.isFinite(delta)) return { ok: false as const, reason: "invalid_balance" as const };
+    const deltaCents = Math.round(delta * 100);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const current = await UserModel.findById(id).select("walletBalance").lean();
+      if (!current) return { ok: false as const, reason: "missing_user" as const };
+
+      const rawBalance = (current as any).walletBalance;
+      const balance = rawBalance == null ? 0 : Number(rawBalance);
+      if (!Number.isFinite(balance) || balance < 0) {
+        return { ok: false as const, reason: "invalid_balance" as const };
+      }
+
+      const nextCents = Math.round(balance * 100) + deltaCents;
+      if (nextCents < 0) return { ok: false as const, reason: "insufficient_balance" as const };
+
+      const filter: Record<string, any> = { _id: id };
+      if (rawBalance == null) {
+        filter.$or = [{ walletBalance: { $exists: false } }, { walletBalance: null }];
+      } else {
+        filter.walletBalance = rawBalance;
+      }
+
+      const updated = await UserModel.findOneAndUpdate(
+        filter,
+        { $set: { walletBalance: (nextCents / 100).toFixed(2) } },
+        { new: true },
+      ).select("walletBalance").lean();
+
+      if (updated) return { ok: true as const, balance: nextCents / 100 };
+    }
+
+    return { ok: false as const, reason: "conflict" as const };
   }
 
   // Invoices
@@ -396,7 +443,28 @@ export class MongoDBStorage implements IStorage {
     //    we skip global stock deduction entirely — the branch's physical units are
     //    separate from global delivery stock.
     //    For delivery orders (or pickup without branch rows), we deduct from global stock.
-    const reserved: Array<{ productId: string; variantSku: string; quantity: number }> = [];
+    const reserved: Array<{ productId: string; variantSku: string; quantity: number; source: "global" | "branch" }> = [];
+    const rollbackReservations = async () => {
+      const models = await import("./models");
+      for (const reservation of [...reserved].reverse()) {
+        if (reservation.source === "branch") {
+          await models.BranchStockModel.findOneAndUpdate(
+            {
+              branchId: String(insertOrder.pickupBranch),
+              productId: reservation.productId,
+              variantSku: reservation.variantSku,
+            },
+            { $inc: { stock: reservation.quantity } },
+          ).catch((e: any) => console.error(`[STOCK] branch rollback failed for ${reservation.variantSku}:`, e?.message));
+        } else {
+          await ProductModel.findOneAndUpdate(
+            { _id: reservation.productId, "variants.sku": reservation.variantSku },
+            { $inc: { "variants.$.stock": reservation.quantity } },
+          ).catch((e: any) => console.error(`[STOCK] rollback failed for ${reservation.variantSku}:`, e?.message));
+        }
+      }
+      reserved.length = 0;
+    };
     for (const item of insertOrder.items) {
       if (!item.variantSku) continue;
       if (item.variantSku === "default" || item.variantSku.startsWith("default-")) continue;
@@ -412,23 +480,20 @@ export class MongoDBStorage implements IStorage {
             { new: true }
           );
           if (!dec) {
-            // Race condition lost — roll back any already-decremented branch rows
-            for (const r of reserved) {
-              await (await import("./models")).BranchStockModel.findOneAndUpdate(
-                { branchId, productId: r.productId, variantSku: r.variantSku },
-                { $inc: { stock: r.quantity } }
-              ).catch(() => {});
-            }
+            // Race condition lost — roll back any already-decremented rows.
+            await rollbackReservations();
             const err: any = new Error(`OUT_OF_STOCK:${item.variantSku}`);
             err.code = "OUT_OF_STOCK";
             err.variantSku = item.variantSku;
             err.branchStock = true;
             throw err;
           }
-          reserved.push({ productId: item.productId, variantSku: item.variantSku, quantity: item.quantity });
+          reserved.push({ productId: item.productId, variantSku: item.variantSku, quantity: item.quantity, source: "branch" });
         } catch (e: any) {
           if (e?.code === "OUT_OF_STOCK") throw e;
-          console.error("[STOCK] branch-managed deduction failed:", e?.message);
+          await rollbackReservations();
+          console.error("[STOCK] branch-managed deduction failed; aborting order:", e?.message);
+          throw new Error("BRANCH_STOCK_ERROR");
         }
         continue; // Skip global stock for this item
       }
@@ -444,18 +509,13 @@ export class MongoDBStorage implements IStorage {
       );
       if (!updated) {
         // Roll back everything we have already deducted in this attempt
-        for (const r of reserved) {
-          await ProductModel.findOneAndUpdate(
-            { _id: r.productId, "variants.sku": r.variantSku },
-            { $inc: { "variants.$.stock": r.quantity } },
-          ).catch(e => console.error(`[STOCK] rollback failed for ${r.variantSku}:`, e?.message));
-        }
+        await rollbackReservations();
         const err: any = new Error(`OUT_OF_STOCK:${item.variantSku}`);
         err.code = "OUT_OF_STOCK";
         err.variantSku = item.variantSku;
         throw err;
       }
-      reserved.push({ productId: item.productId, variantSku: item.variantSku, quantity: item.quantity });
+      reserved.push({ productId: item.productId, variantSku: item.variantSku, quantity: item.quantity, source: "global" });
 
       // ── Per-branch stock deduction for non-branch-managed pickup orders ─
       // Deduct branch stock too if a row exists (keeps branch count in sync).
@@ -463,11 +523,14 @@ export class MongoDBStorage implements IStorage {
         try {
           const { BranchStockModel } = await import("./models");
           const branchId = String(insertOrder.pickupBranch);
-          await BranchStockModel.findOneAndUpdate(
+          const branchUpdated = await BranchStockModel.findOneAndUpdate(
             { branchId, productId: item.productId, variantSku: item.variantSku, stock: { $gte: item.quantity } },
             { $inc: { stock: -item.quantity } },
             { new: true }
           );
+          if (branchUpdated) {
+            reserved.push({ productId: item.productId, variantSku: item.variantSku, quantity: item.quantity, source: "branch" });
+          }
         } catch (e: any) {
           console.error("[STOCK] branch sync deduction failed:", e?.message);
         }
@@ -491,47 +554,64 @@ export class MongoDBStorage implements IStorage {
       } catch {}
     }
 
-    // 2. Handle Loyalty (atomic $inc — safe under load)
-    if (insertOrder.userId) {
-      try {
-        const orderTotal = Number(insertOrder.total);
-        const pointsEarned = Math.floor(orderTotal / 10);
-        await UserModel.findByIdAndUpdate(insertOrder.userId, {
-          $inc: { loyaltyPoints: pointsEarned, totalSpent: orderTotal }
-        });
-      } catch (err) {
-        console.error(`[LOYALTY] Failed to update loyalty:`, err);
-      }
-    }
-
     // Generate a unique 6-digit pickup code for branch-pickup orders
     let pickupCode: string | undefined;
-    if (insertOrder.shippingMethod === "pickup" && insertOrder.pickupBranch) {
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const candidate = String(Math.floor(100000 + Math.random() * 900000));
-        const exists = await OrderModel.findOne({ pickupCode: candidate, pickupVerified: { $ne: true } }).lean();
-        if (!exists) { pickupCode = candidate; break; }
+    try {
+      if (insertOrder.shippingMethod === "pickup" && insertOrder.pickupBranch) {
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const candidate = String(Math.floor(100000 + Math.random() * 900000));
+          const exists = await OrderModel.findOne({ pickupCode: candidate, pickupVerified: { $ne: true } }).lean();
+          if (!exists) { pickupCode = candidate; break; }
+        }
+        pickupCode = pickupCode || String(Date.now()).slice(-6);
       }
-      pickupCode = pickupCode || String(Date.now()).slice(-6);
+    } catch (err) {
+      await rollbackReservations();
+      throw err;
     }
 
-    const order = await OrderModel.create({
-      ...insertOrder,
-      pickupCode,
-      pickupVerified: false,
-      status: insertOrder.status || "new",
-      paymentStatus: insertOrder.paymentStatus || "pending"
-    });
+    let order;
+    try {
+      order = await OrderModel.create({
+        ...insertOrder,
+        pickupCode,
+        pickupVerified: false,
+        status: insertOrder.status || "new",
+        paymentStatus: insertOrder.paymentStatus || "pending"
+      });
+    } catch (err) {
+      await rollbackReservations();
+      throw err;
+    }
     const result = { ...order.toObject(), id: order._id.toString() } as any;
 
-    await this.createAuditLog({
-      employeeId: insertOrder.cashierId || insertOrder.userId || "system",
-      employeeName: "Order Placement",
-      action: "create",
-      targetType: "order",
-      targetId: result.id,
-      details: `New ${insertOrder.type} order: Total ${insertOrder.total}`
-    });
+    // Only paid orders earn loyalty; pending gateway/COD orders must not
+    // increase redeemable points before payment is confirmed.
+    if (result.userId && result.paymentStatus === "paid") {
+      try {
+        const orderTotal = Number(result.total);
+        await this.addUserLoyaltyEarnings(
+          String(result.userId),
+          Math.floor(orderTotal / 10),
+          orderTotal,
+        );
+      } catch (err: any) {
+        console.error("[LOYALTY] Failed to update paid-order loyalty:", err?.message);
+      }
+    }
+
+    try {
+      await this.createAuditLog({
+        employeeId: insertOrder.cashierId || insertOrder.userId || "system",
+        employeeName: "Order Placement",
+        action: "create",
+        targetType: "order",
+        targetId: result.id,
+        details: `New ${insertOrder.type} order: Total ${insertOrder.total}`
+      });
+    } catch (err: any) {
+      console.error("[AUDIT] order was saved but audit entry failed:", err?.message);
+    }
 
     return result;
   }
