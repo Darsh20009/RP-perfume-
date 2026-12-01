@@ -3646,10 +3646,8 @@ const EmployeesManagement = () => {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       toast({
-        title: "تم إضافة الموظف بنجاح ✅",
-        description: data?.activationEmailSent
-          ? `تم إرسال رابط تعيين كلمة المرور إلى بريد الموظف (${data.email}). الرابط صالح لمدة 48 ساعة.`
-          : "تم إنشاء الموظف",
+        title: "تم إضافة الموظف وتفعيل حسابه",
+        description: data?.message || "يمكنه تسجيل الدخول باستخدام كلمة المرور التي حددتها.",
       });
       setOpen(false);
       setFormData({
@@ -3730,9 +3728,7 @@ const EmployeesManagement = () => {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label className="text-right block">
-                  البريد الإلكتروني <span className="text-red-600">*</span>
-                </Label>
+                <Label className="text-right block">البريد الإلكتروني (اختياري)</Label>
                 <Input
                   type="email"
                   value={formData.email}
@@ -3743,8 +3739,23 @@ const EmployeesManagement = () => {
                   dir="ltr"
                 />
                 <p className="text-[11px] text-muted-foreground font-bold leading-relaxed bg-amber-50 border border-amber-200 rounded-md p-3 mt-1">
-                  📧 سيتم إرسال رابط آمن إلى هذا البريد ليقوم الموظف بتعيين كلمة المرور بنفسه (صالح لمدة 48 ساعة). لا تحتاج لإدخال كلمة مرور هنا.
+                  يمكن ترك البريد فارغًا؛ حدّد كلمة المرور ليتمكن الموظف من الدخول فورًا.
                 </p>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-right block">كلمة مرور الدخول *</Label>
+                <Input
+                  type="password"
+                  value={formData.password}
+                  onChange={e => setFormData({ ...formData, password: e.target.value })}
+                  className="text-right"
+                  placeholder="6 أحرف على الأقل"
+                  autoComplete="new-password"
+                  minLength={6}
+                  maxLength={128}
+                  data-testid="input-employee-password"
+                  dir="ltr"
+                />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -3818,9 +3829,15 @@ const EmployeesManagement = () => {
                 </div>
               </div>
 
-              <Button 
+              <Button
                 className="w-full h-12 rounded-none font-black" 
-                onClick={() => createEmployeeMutation.mutate(formData)}
+                onClick={() => {
+                  if (formData.password.length < 6 || formData.password.length > 128) {
+                    toast({ title: "كلمة المرور غير صالحة", description: "أدخل كلمة مرور من 6 إلى 128 حرفًا.", variant: "destructive" });
+                    return;
+                  }
+                  createEmployeeMutation.mutate(formData);
+                }}
                 disabled={createEmployeeMutation.isPending}
               >
                 {createEmployeeMutation.isPending ? <Loader2 className="animate-spin" /> : "إضافة الموظف للأنظمة"}
@@ -4249,9 +4266,9 @@ const AdminStaff = () => {
       const res = await apiRequest("POST", "/api/admin/users", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "تم النجاح", description: "تم إضافة الموظف بنجاح" });
+      toast({ title: "تم تفعيل حساب الموظف", description: data?.message || "يمكنه تسجيل الدخول باستخدام كلمة المرور المحددة." });
       setIsOpen(false);
       form.reset();
     },
@@ -4342,17 +4359,11 @@ const AdminStaff = () => {
                   control={form.control}
                   name="email"
                   rules={{
-                    required: "البريد الإلكتروني مطلوب لإرسال رابط التفعيل",
-                    pattern: {
-                      value: /^\S+@\S+\.\S+$/,
-                      message: "أدخل بريداً إلكترونياً صحيحاً",
-                    },
+                    validate: (value) => !value || /^\S+@\S+\.\S+$/.test(value) || "أدخل بريداً إلكترونياً صحيحاً",
                   }}
                   render={({ field }) => (
                     <FormItem className="text-right">
-                      <FormLabel className="font-black text-sm text-slate-500">
-                        البريد الإلكتروني <span className="text-red-600">*</span>
-                      </FormLabel>
+                      <FormLabel className="font-black text-sm text-slate-500">البريد الإلكتروني (اختياري)</FormLabel>
                       <FormControl>
                         <Input
                           {...field}
@@ -4365,9 +4376,7 @@ const AdminStaff = () => {
                           data-testid="input-staff-email"
                         />
                       </FormControl>
-                      <p className="text-xs text-muted-foreground font-medium">
-                        سيُرسل إليه رابط تفعيل الحساب وتعيين كلمة المرور.
-                      </p>
+                      <p className="text-xs text-muted-foreground font-medium">يمكن تركه فارغًا؛ سيُفعّل الحساب بكلمة المرور المحددة أدناه.</p>
                       <FormMessage className="font-bold" />
                     </FormItem>
                   )}
@@ -4377,9 +4386,14 @@ const AdminStaff = () => {
                   <FormField
                     control={form.control}
                     name="password"
+                    rules={{
+                      required: "كلمة المرور مطلوبة",
+                      minLength: { value: 6, message: "كلمة المرور يجب أن تكون 6 أحرف على الأقل" },
+                      maxLength: { value: 128, message: "كلمة المرور طويلة جدًا" },
+                    }}
                     render={({ field }) => (
                       <FormItem className="text-right">
-                        <FormLabel className="font-black text-sm text-slate-500">كلمة المرور</FormLabel>
+                        <FormLabel className="font-black text-sm text-slate-500">كلمة مرور الدخول *</FormLabel>
                         <FormControl>
                           <div className="relative">
                             <Input

@@ -117,9 +117,9 @@ export default function Employees() {
       const res = await apiRequest("POST", "/api/admin/users", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "تم الإضافة", description: "تمت إضافة الموظف بنجاح" });
+      toast({ title: "تم تفعيل حساب الموظف", description: data?.message || "يمكنه تسجيل الدخول باستخدام كلمة المرور المحددة." });
       setCreateOpen(false);
       setForm({ name: "", phone: "", email: "", password: "", role: "employee", isActive: true });
     },
@@ -195,7 +195,7 @@ export default function Employees() {
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div className="text-right">
-          <Label className="font-black text-sm mb-1.5 block">البريد الإلكتروني</Label>
+          <Label className="font-black text-sm mb-1.5 block">البريد الإلكتروني (اختياري)</Label>
           <Input
             type="email"
             value={form.email}
@@ -206,13 +206,16 @@ export default function Employees() {
         </div>
         <div className="text-right">
           <Label className="font-black text-sm mb-1.5 block">
-            {isEdit ? "كلمة مرور جديدة (اختياري)" : "كلمة المرور"}
+            {isEdit ? "كلمة مرور جديدة (اختياري)" : "كلمة مرور الدخول *"}
           </Label>
           <Input
             type="password"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
-            placeholder={isEdit ? "اتركها فارغة للإبقاء" : "••••••••"}
+            placeholder={isEdit ? "اتركها فارغة للإبقاء" : "6 أحرف على الأقل"}
+            autoComplete="new-password"
+            minLength={isEdit ? undefined : 6}
+            maxLength={128}
           />
         </div>
       </div>
@@ -247,6 +250,10 @@ export default function Employees() {
             if (form.password) payload.password = form.password;
             updateMutation.mutate({ id: emp.id, data: payload });
           } else {
+            if (form.password.length < 6 || form.password.length > 128) {
+              toast({ title: "كلمة المرور غير صالحة", description: "أدخل كلمة مرور من 6 إلى 128 حرفًا.", variant: "destructive" });
+              return;
+            }
             createMutation.mutate(form);
           }
         }}
@@ -266,7 +273,7 @@ export default function Employees() {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h1 className="text-3xl md:text-4xl font-black tracking-tight text-[#2B2B60]">إدارة الموظفين</h1>
-          <p className="text-sm text-gray-600 font-bold mt-1">إضافة وتعديل بيانات وصلاحيات فريق العمل</p>
+          <p className="text-sm text-gray-600 font-bold mt-1">إضافة الموظف مع تفعيل فوري وتحديد كلمة مروره</p>
         </div>
         <Dialog open={createOpen} onOpenChange={(v) => { setCreateOpen(v); if (!v) setForm({ name: "", phone: "", email: "", password: "", role: "employee", isActive: true }); }}>
           <DialogTrigger asChild>

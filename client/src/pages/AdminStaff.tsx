@@ -136,9 +136,9 @@ export default function AdminStaff() {
       const res = await apiRequest("POST", "/api/admin/users", data);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "تم بنجاح", description: "تم إضافة الموظف" });
+      toast({ title: "تم تفعيل حساب الموظف", description: data?.message || "يمكنه تسجيل الدخول باستخدام كلمة المرور المحددة." });
       setCreateOpen(false);
       createForm.reset(emptyStaff);
     },
@@ -247,17 +247,23 @@ export default function AdminStaff() {
         </div>
 
         <div className="grid grid-cols-2 gap-4">
-          <FormField control={form.control} name="password" render={({ field }) => (
+          <FormField control={form.control} name="password" rules={{
+            validate: (value) => {
+              const password = String(value || "");
+              if (!isEdit && password.length < 6) return "كلمة المرور مطلوبة ويجب أن تكون 6 أحرف على الأقل";
+              if (password && (password.length < 6 || password.length > 128)) return "كلمة المرور يجب أن تكون بين 6 و128 حرف";
+              return true;
+            },
+          }} render={({ field }) => (
             <FormItem className="text-right">
-              <FormLabel className="font-black">{isEdit ? "كلمة مرور جديدة (اختياري)" : "كلمة المرور"}</FormLabel>
-              <FormControl><Input {...field} value={field.value || ""} type="password" placeholder={isEdit ? "اتركها فارغة للإبقاء" : "كلمة مرور الدخول"} /></FormControl>
+              <FormLabel className="font-black">{isEdit ? "كلمة مرور جديدة (اختياري)" : "كلمة مرور الدخول *"}</FormLabel>
+              <FormControl><Input {...field} value={field.value || ""} type="password" minLength={isEdit ? undefined : 6} autoComplete="new-password" placeholder={isEdit ? "اتركها فارغة للإبقاء" : "6 أحرف على الأقل"} /></FormControl>
               <FormMessage />
             </FormItem>
           )} />
           <FormField control={form.control} name="email" rules={{
             validate: (value) => {
               const email = String(value || "").trim();
-              if (!isEdit && !email) return "البريد الإلكتروني مطلوب لإرسال رابط التفعيل";
               if (!email) return true;
               return /^\S+@\S+\.\S+$/.test(email) || "أدخل بريداً إلكترونياً صحيحاً";
             },
@@ -277,7 +283,7 @@ export default function AdminStaff() {
                   data-testid="input-staff-email"
                 />
               </FormControl>
-              {!isEdit && <p className="text-xs text-gray-600 font-medium">سيُرسل إليه رابط تفعيل الحساب وتعيين كلمة المرور.</p>}
+              {!isEdit && <p className="text-xs text-gray-600 font-medium">اختياري؛ يمكن للموظف الدخول فورًا بكلمة المرور التي تحددها.</p>}
               <FormMessage />
             </FormItem>
           )} />

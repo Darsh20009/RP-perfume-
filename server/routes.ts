@@ -2,10 +2,11 @@ import type { Express } from "express";
 import type { Server } from "http";
 import { setupAuth } from "./auth";
 import { sanitizeUserForClient } from "./auth-sanitize";
+import { hashPassword } from "./password";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { insertProductSchema, insertOrderSchema, insertCouponSchema, insertCashShiftSchema, insertCategorySchema, insertBundleOfferSchema, insertBranchSchema, insertUserSchema } from "@shared/schema";
+import { insertProductSchema, insertOrderSchema, insertCouponSchema, insertCashShiftSchema, insertCategorySchema, insertBundleOfferSchema, insertBranchSchema, insertUserSchema, employeePermissions } from "@shared/schema";
 import { getEffectiveProductPrice } from "@shared/pricing";
 import { seed } from "./seed";
 import multer from "multer";
@@ -2549,74 +2550,92 @@ ${allUrls.map(u => `  <url>
   app.post("/api/admin/users", checkPermission("staff.manage"), async (req, res) => {
     try {
       const userData = req.body;
-      let phone = (userData.phone || "").replace(/\D/g, "");
+      let phone = String(userData.phone || "").replace(/\D/g, "");
+      if (phone.startsWith("966")) phone = phone.slice(3);
       if (phone.startsWith("0")) phone = phone.substring(1);
-      const email = (userData.email || "").trim();
-      const username = userData.username || phone;
+      const name = String(userData.name || "").trim();
+      const email = String(userData.email || "").trim();
+      const password = userData.password;
       const role = userData.role || "employee";
+      const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
+      const loginType = ["dashboard", "pos", "both"].includes(userData.loginType) ? userData.loginType : "dashboard";
+      const permissions = Array.isArray(userData.permissions)
+        ? userData.permissions.filter((permission: unknown): permission is string =>
+            typeof permission === "string" && employeePermissions.includes(permission as typeof employeePermissions[number]))
+        : [];
 
-      // Email is REQUIRED for staff so they can activate their account
-      if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
-        return res.status(400).send("البريد الإلكتروني للموظف مطلوب لإرسال رابط التفعيل");
+      if (name.length < 2 || name.length > 100) return res.status(400).send("الاسم يجب أن يكون بين 2 و100 حرف");
+      if (!/^5\d{8}$/.test(phone)) return res.status(400).send("رقم الهاتف يجب أن يبدأ بـ 5 ويتكون من 9 أرقام");
+      if (email && !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).send("البريد الإلكتروني غير صحيح");
+      if (typeof password !== "string" || password.length < 6 || password.length > 128) {
+        return res.status(400).send("كلمة مرور الموظف مطلوبة ويجب أن تكون بين 6 و128 حرف");
       }
+      if (!staffRoles.includes(role)) return res.status(400).send("الدور الوظيفي غير صالح");
 
-      const existingUser = await storage.getUserByUsername(phone);
+      const hashedPassword = await hashPassword(password);
+      const isActive = userData.isActive !== false;
+
+      const existingRecord = await UserModel.findOne({
+        $or: [
+          { phone },
+          { phone: `0${phone}` },
+          { phone: `966${phone}` },
+          { username: phone },
+          { username: `0${phone}` },
+        ],
+      }).lean();
+      const existingUser = existingRecord
+        ? { ...existingRecord, id: String((existingRecord as any)._id) }
+        : undefined;
       if (existingUser) {
         if (existingUser.role !== "customer" && existingUser.role !== "admin") {
           return res.status(400).send("مستخدم بهذا الرقم موجود بالفعل كـ " + existingUser.role);
         }
-        const updatedUser = await storage.updateUser(existingUser.id, {
-          ...userData,
-          role,
-          isActive: true,
+        const updatedRecord = await UserModel.findByIdAndUpdate(existingUser.id, {
+          $set: {
+            name,
+            email: email || existingUser.email || "",
+            password: hashedPassword,
+            role,
+            permissions,
+            branchId: userData.branchId || "main",
+            loginType,
+            isActive,
+            mustChangePassword: false,
+          },
+          $unset: { activationToken: 1, activationExpires: 1 },
+        }, { new: true }).lean();
+        if (!updatedRecord) return res.status(404).send("المستخدم غير موجود");
+        const updatedUser = { ...updatedRecord, id: String((updatedRecord as any)._id) };
+        return res.json({
+          ...sanitizeUserForClient(updatedUser),
+          message: isActive ? "تم تفعيل حساب الموظف ويمكنه تسجيل الدخول الآن" : "تم إنشاء حساب الموظف بحالة غير نشطة",
         });
-        return res.json(sanitizeUserForClient(updatedUser));
       }
-
-      // Generate activation token (48h validity) — employee sets their own password
-      const { randomBytes } = await import("crypto");
-      const activationToken = randomBytes(32).toString("hex");
-      const activationExpires = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
       const user = await storage.createUser({
-        ...userData,
+        name,
         phone,
-        email,
-        username,
-        password: "", // empty — they MUST activate to set one
+        email: email || "",
+        username: phone,
+        password: hashedPassword,
         walletBalance: "0",
-        mustChangePassword: true,
-        isActive: false, // inactive until activation
+        mustChangePassword: false,
+        isActive,
         role,
         addresses: [],
-        permissions: userData.permissions || [],
-        activationToken,
-        activationExpires,
+        permissions,
+        branchId: userData.branchId || "main",
+        loginType,
+        loyaltyPoints: 0,
+        loyaltyTier: "bronze",
+        totalSpent: 0,
+        phoneDiscountEligible: false,
       } as any);
-
-      // Send activation email
-      try {
-        const { sendActivationEmail } = await import("./email");
-        const baseUrl =
-          process.env.PUBLIC_BASE_URL ||
-          (process.env.REPLIT_DEV_DOMAIN ? `https://${process.env.REPLIT_DEV_DOMAIN}` : "") ||
-          `${req.protocol}://${req.get("host")}`;
-        const activationLink = `${baseUrl}/activate?token=${activationToken}`;
-        await sendActivationEmail({
-          to: email,
-          name: user.name || username,
-          role,
-          activationLink,
-          expiresInHours: 48,
-        });
-      } catch (e: any) {
-        console.error("[Staff] Activation email failed:", e?.message);
-      }
 
       res.status(201).json({
         ...sanitizeUserForClient(user),
-        activationEmailSent: true,
-        message: "تم إنشاء الموظف وأرسل رابط التفعيل إلى بريده",
+        message: isActive ? "تم إنشاء حساب الموظف وتفعيله ويمكنه تسجيل الدخول الآن" : "تم إنشاء حساب الموظف بحالة غير نشطة",
       });
     } catch (err: any) {
       res.status(400).send(err.message);
@@ -2701,7 +2720,18 @@ ${allUrls.map(u => `  <url>
 
   app.patch("/api/admin/users/:id", checkPermission("staff.manage"), async (req, res) => {
     try {
-      const user = await storage.updateUser(req.params.id, req.body);
+      const update = { ...req.body };
+      if (typeof update.password === "string") {
+        if (!update.password) {
+          delete update.password;
+        } else {
+          if (update.password.length < 6 || update.password.length > 128) {
+            return res.status(400).json({ message: "كلمة المرور يجب أن تكون بين 6 و128 حرف" });
+          }
+          update.password = await hashPassword(update.password);
+        }
+      }
+      const user = await storage.updateUser(req.params.id, update);
       res.json(sanitizeUserForClient(user));
     } catch (err: any) {
       console.error("[API] admin.users.update error:", err?.message);
