@@ -1,2 +1,2 @@
 - [Admin password recovery](admin-password-recovery.md) — The user confirmed updating the Replit secret and restarting restores access without exposing the password.
-- [Tax and loyalty pricing policy](store-pricing-policy.md) — Product prices include 15% VAT; 100 loyalty points redeem for 1 SAR.
+- [Tax, loyalty, and sale pricing](store-pricing-policy.md) — Product prices include 15% VAT; 100 points = 1 SAR; active salePrice is shared across variants when lower.
