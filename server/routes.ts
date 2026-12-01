@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import type { Server } from "http";
 import { setupAuth } from "./auth";
+import { sanitizeUserForClient } from "./auth-sanitize";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -2538,7 +2539,7 @@ ${allUrls.map(u => `  <url>
   app.get("/api/admin/users", checkPermission("staff.manage"), async (_req, res) => {
     try {
       const users = await storage.getUsers();
-      res.json(users);
+      res.json(users.map(sanitizeUserForClient));
     } catch (err: any) {
       console.error("[API] admin.users error:", err?.message);
       res.json([]);
@@ -2569,7 +2570,7 @@ ${allUrls.map(u => `  <url>
           role,
           isActive: true,
         });
-        return res.json(updatedUser);
+        return res.json(sanitizeUserForClient(updatedUser));
       }
 
       // Generate activation token (48h validity) — employee sets their own password
@@ -2613,7 +2614,7 @@ ${allUrls.map(u => `  <url>
       }
 
       res.status(201).json({
-        ...user,
+        ...sanitizeUserForClient(user),
         activationEmailSent: true,
         message: "تم إنشاء الموظف وأرسل رابط التفعيل إلى بريده",
       });
@@ -2701,7 +2702,7 @@ ${allUrls.map(u => `  <url>
   app.patch("/api/admin/users/:id", checkPermission("staff.manage"), async (req, res) => {
     try {
       const user = await storage.updateUser(req.params.id, req.body);
-      res.json(user);
+      res.json(sanitizeUserForClient(user));
     } catch (err: any) {
       console.error("[API] admin.users.update error:", err?.message);
       res.status(500).json({ message: "خطأ في تحديث المستخدم" });
@@ -6508,8 +6509,8 @@ ${allUrls.map(u => `  <url>
   app.get("/api/admin/staff", checkPermission("staff.manage"), async (_req, res) => {
     try {
       const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"] as const;
-      const staff = await UserModel.find({ role: { $in: staffRoles } }).select("-password").sort({ createdAt: -1 }).lean();
-      res.json(staff);
+      const staff = await UserModel.find({ role: { $in: staffRoles } }).sort({ createdAt: -1 }).lean();
+      res.json(staff.map(sanitizeUserForClient));
     } catch (err: any) {
       res.status(500).json({ message: err.message });
     }
@@ -7048,7 +7049,10 @@ ${allUrls.map(u => `  <url>
         color: color || "#c9a96e",
       });
       // Trigger first sync in background
-      syncInboxAccount(account._id.toString(), { limit: 30 }).catch(e => console.error("[Inbox] initial sync:", e?.message));
+      syncInboxAccount(account._id.toString(), { limit: 30 }).catch((error: any) => {
+        const code = /^[a-z0-9_-]{1,32}$/i.test(String(error?.code || "")) ? String(error.code) : "unknown";
+        console.error("[Inbox] initial sync failed; code:", code);
+      });
       res.json({ id: account._id.toString(), email: account.email });
     } catch (err: any) {
       const msg = err?.code === 11000 ? "هذا البريد مضاف مسبقاً" : (err?.message || "خطأ");
@@ -7384,8 +7388,8 @@ ${allUrls.map(u => `  <url>
     }
   });
 
-  // Background sync (every 2 minutes) — skip accounts that failed decryption to avoid log spam.
-  // Decryption-failed accounts are retried after 1 hour (in case key is restored).
+  // Background sync (every 2 minutes) — avoid including mailbox addresses or
+  // provider error messages in logs; failed credentials retry after one hour.
   const _inboxDecryptFailed = new Map<string, number>(); // accountId → timestamp of first failure
   setInterval(async () => {
     try {
@@ -7401,17 +7405,21 @@ ${allUrls.map(u => `  <url>
           _inboxDecryptFailed.delete(id); // clear on success
         } catch (e: any) {
           const msg = e?.message || "";
-          if (msg.includes("فشل فك تشفير") || msg.includes("decryptSecret") || msg.includes("cipher")) {
+          if (msg.includes("فشل فك تشفير") || msg.includes("تعذر فك تشفير") || msg.includes("decryptSecret") || msg.includes("cipher")) {
             if (!failedAt) {
-              console.warn("[Inbox] decryption failed for", (acc as any).email, "— will retry in 1h. Re-add account to fix.");
+              console.warn("[Inbox] Stored mailbox credential cannot be decrypted; reconnect the mailbox or restore the original encryption key.");
               _inboxDecryptFailed.set(id, now);
             }
           } else {
-            console.warn("[Inbox] auto-sync failed for", (acc as any).email, "-", msg);
+            const code = /^[a-z0-9_-]{1,32}$/i.test(String(e?.code || "")) ? String(e.code) : "unknown";
+            console.warn("[Inbox] auto-sync failed for a mailbox; error code:", code);
           }
         }
       }
-    } catch (e: any) { console.warn("[Inbox] auto-sync loop:", e?.message); }
+    } catch (e: any) {
+      const code = /^[a-z0-9_-]{1,32}$/i.test(String(e?.code || "")) ? String(e.code) : "unknown";
+      console.warn("[Inbox] auto-sync loop failed; error code:", code);
+    }
   }, 2 * 60_000);
 
   // Boot the abandoned-cart background worker

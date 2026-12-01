@@ -187,11 +187,8 @@ async function openImap(account: any) {
   let password: string;
   try {
     password = decryptSecret(account.password);
-  } catch (e: any) {
-    throw new Error(
-      `فشل فك تشفير كلمة مرور (${account.email}). ` +
-      `يرجى إعادة إضافة الحساب أو التحقق من ثبات INBOX_ENC_KEY.`
-    );
+  } catch {
+    throw new Error("تعذر فك تشفير بيانات دخول صندوق البريد؛ أعد ربط الحساب أو تحقق من ثبات مفتاح التشفير.");
   }
   const client = new ImapFlow({
     host: account.imapHost,
@@ -386,11 +383,8 @@ export async function sendFromAccount(accountId: string, params: {
   let password: string;
   try {
     password = decryptSecret(account.password);
-  } catch (e: any) {
-    throw new Error(
-      `فشل فك تشفير كلمة مرور الحساب (${account.email}). ` +
-      `يرجى حذف الحساب وإعادة إضافته، أو التأكد من ثبات INBOX_ENC_KEY. (${e?.message})`
-    );
+  } catch {
+    throw new Error("تعذر فك تشفير بيانات دخول صندوق البريد؛ أعد ربط الحساب أو تحقق من ثبات مفتاح التشفير.");
   }
   const transporter = nodemailer.createTransport({
     host: account.smtpHost,
@@ -438,12 +432,13 @@ export async function sendFromAccount(accountId: string, params: {
           break;
         } catch { /* try next */ }
       }
-      if (!appended) console.warn("[Inbox] Could not append to Sent folder for", account.email);
+      if (!appended) console.warn("[Inbox] Could not append sent copy to provider folder.");
     } finally {
       try { await client.logout(); } catch {}
     }
   } catch (e: any) {
-    console.warn("[Inbox] Sent-append IMAP error:", e?.message);
+    const code = /^[a-z0-9_-]{1,32}$/i.test(String(e?.code || "")) ? String(e.code) : "unknown";
+    console.warn("[Inbox] Sent-append IMAP error; code:", code);
   }
   return { messageId: info.messageId, accepted: info.accepted };
 }

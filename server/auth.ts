@@ -9,6 +9,7 @@ import { storage } from "./storage";
 import { User as SelectUser } from "@shared/schema";
 import { UserModel } from "./models";
 import { sendWelcomeEmail } from "./email";
+import { sanitizeUserForClient, saveSessionBeforeResponse } from "./auth-sanitize";
 import rateLimit from "express-rate-limit";
 
 const loginLimiter = rateLimit({
@@ -140,7 +141,8 @@ export function setupAuth(app: Express) {
             if (parts.length === 2) {
               const [hashedPassword, salt] = parts;
               const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-              if (timingSafeEqual(Buffer.from(hashedPassword, "hex"), buffer)) {
+              const storedHash = Buffer.from(hashedPassword, "hex");
+              if (storedHash.length === buffer.length && timingSafeEqual(storedHash, buffer)) {
                 return done(null, user);
               }
             } else if (user.password === password) {
@@ -227,7 +229,10 @@ export function setupAuth(app: Express) {
 
           return req.login(updatedUser, (err) => {
             if (err) return next(err);
-            res.status(200).json(updatedUser);
+            saveSessionBeforeResponse(req, (saveErr) => {
+              if (saveErr) return next(saveErr);
+              res.status(200).json(sanitizeUserForClient(updatedUser));
+            });
           });
         }
 
@@ -264,7 +269,10 @@ export function setupAuth(app: Express) {
 
       req.login(user, (err) => {
         if (err) return next(err);
-        res.status(201).json(user);
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) return next(saveErr);
+          res.status(201).json(sanitizeUserForClient(user));
+        });
       });
     } catch (err) {
       next(err);
@@ -301,7 +309,11 @@ export function setupAuth(app: Express) {
         __v: (userResult as any).__v
       } : null;
 
-       const isStaffRole = user && dashboardRoles.includes(user.role as typeof dashboardRoles[number]);
+      if (user && (user as any).isActive === false) {
+        return res.status(403).send("هذا الحساب معطل حالياً");
+      }
+
+      const isStaffRole = user && dashboardRoles.includes(user.role as typeof dashboardRoles[number]);
 
       if (isStaffRole) {
         if (!password || password === "undefined") {
@@ -313,7 +325,8 @@ export function setupAuth(app: Express) {
           if (parts.length === 2) {
             const [hashedPassword, salt] = parts;
             const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-            if (!timingSafeEqual(Buffer.from(hashedPassword, "hex"), buffer)) {
+            const storedHash = Buffer.from(hashedPassword, "hex");
+            if (storedHash.length !== buffer.length || !timingSafeEqual(storedHash, buffer)) {
               // Legacy plain text fallback only (no hardcoded passwords)
               if (user.password !== password) {
                 return res.status(401).send("كلمة المرور غير صحيحة");
@@ -347,10 +360,10 @@ export function setupAuth(app: Express) {
          // document asynchronously. Persist it before sending the response so
          // the very next /api/user request cannot observe a missing session.
          const finishLogin = () => {
-           const userObj = userToLogin as any;
+            const userObj = userToLogin as any;
 
            if (userObj.mustChangePassword) {
-             const { password: _p, ...safeObj } = userObj;
+              const safeObj = sanitizeUserForClient(userObj);
              return res.status(200).json({
                ...safeObj,
                mustChangePassword: true,
@@ -377,18 +390,14 @@ export function setupAuth(app: Express) {
              }
           }
 
-           const { password: _pw, ...safeUser } = userObj;
+            const safeUser = sanitizeUserForClient(userObj);
            res.status(200).json({ ...safeUser, redirectTo });
          };
 
-         if (typeof req.session.save === "function") {
-           req.session.save((saveErr) => {
-             if (saveErr) return next(saveErr);
-             finishLogin();
-           });
-         } else {
+          saveSessionBeforeResponse(req, (saveErr) => {
+            if (saveErr) return next(saveErr);
            finishLogin();
-         }
+          });
       });
     } catch (err) {
       next(err);
@@ -444,8 +453,10 @@ export function setupAuth(app: Express) {
 
       req.login(userToLogin as any, (err) => {
         if (err) return next(err);
-        const { password: _p, ...safe } = userToLogin as any;
-        return res.status(200).json({ ...safe, redirectTo: "/branch-dashboard" });
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) return next(saveErr);
+          return res.status(200).json({ ...sanitizeUserForClient(userToLogin), redirectTo: "/branch-dashboard" });
+        });
       });
     } catch (err) {
       next(err);
@@ -461,7 +472,7 @@ export function setupAuth(app: Express) {
 
   app.get("/api/user", (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
-    res.json(req.user);
+    res.json(sanitizeUserForClient(req.user));
   });
 
   app.get("/api/auth/google/init", (req, res) => {
@@ -575,7 +586,13 @@ export function setupAuth(app: Express) {
           console.error("[AUTH] Google callback login error:", err);
           return res.redirect("/?auth_error=login_failed");
         }
-        res.redirect("/?auth_success=google");
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) {
+            console.error("[AUTH] Google callback session persistence failed");
+            return res.redirect("/?auth_error=login_failed");
+          }
+          res.redirect("/?auth_success=google");
+        });
       });
     } catch (err: any) {
       console.error("[AUTH] Google callback error:", err?.message);
@@ -643,8 +660,10 @@ export function setupAuth(app: Express) {
       const userObj = { ...user, id: (user as any)._id?.toString() || (user as any).id };
       req.login(userObj as any, (err) => {
         if (err) return res.status(500).json({ message: "خطأ في تسجيل الدخول" });
-        const { password: _pw, ...safe } = userObj as any;
-        res.json(safe);
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) return res.status(500).json({ message: "تعذر حفظ جلسة الدخول" });
+          res.json(sanitizeUserForClient(userObj));
+        });
       });
     } catch (err: any) {
       console.error("[AUTH] Google sign-in error:", err?.message);
@@ -785,7 +804,13 @@ export function setupAuth(app: Express) {
           console.error("[AUTH] Apple callback login error:", err);
           return res.redirect("/?auth_error=login_failed");
         }
-        res.redirect("/?auth_success=apple");
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) {
+            console.error("[AUTH] Apple callback session persistence failed");
+            return res.redirect("/?auth_error=login_failed");
+          }
+          res.redirect("/?auth_success=apple");
+        });
       });
     } catch (err: any) {
       console.error("[AUTH] Apple callback error:", err?.message);
@@ -883,8 +908,10 @@ export function setupAuth(app: Express) {
       const userObj = { ...user, id: (user as any)._id?.toString() || (user as any).id };
       req.login(userObj as any, (err) => {
         if (err) return res.status(500).json({ message: "خطأ في تسجيل الدخول" });
-        const { password: _pw, ...safe } = userObj as any;
-        res.json(safe);
+        saveSessionBeforeResponse(req, (saveErr) => {
+          if (saveErr) return res.status(500).json({ message: "تعذر حفظ جلسة الدخول" });
+          res.json(sanitizeUserForClient(userObj));
+        });
       });
     } catch (err: any) {
       console.error("[AUTH] Apple sign-in error:", err?.message);

@@ -8,7 +8,7 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc",
-    "test:order-policy": "tsx --test server/order-policy.test.ts server/payment-simulator.test.ts",
+    "test:order-policy": "tsx --test server/order-policy.test.ts server/payment-simulator.test.ts server/auth-sanitize.test.ts",
     "uploads:migrate": "tsx script/migrate-uploads.ts"
   },
   "dependencies": {
