@@ -11,6 +11,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useCart } from "@/hooks/use-cart";
 import { flyToCart } from "@/lib/flyToCart";
 import { RiyalSign } from "@/components/RiyalSign";
+import { getBaseProductPrice, getEffectiveProductPrice } from "@shared/pricing";
 
 const CATEGORY_BADGE_MAP: Record<string, { labelAr: string; labelEn: string; cls: string }> = {
   men:         { labelAr: "رجالي",    labelEn: "Men",     cls: "bg-[#2B2B60] text-white" },
@@ -153,24 +154,28 @@ export function ProductCard({ product }: ProductCardProps) {
             </h3>
             {(() => {
               const variants = (product as any).variants as Array<{price?: number | string}> | undefined;
-              const variantPrices = (variants || [])
-                .map(v => Number(v?.price))
-                .filter(p => Number.isFinite(p) && p > 0);
-              const uniquePrices = Array.from(new Set(variantPrices));
+              const sourceVariants = variants?.length ? variants : [null];
+              const basePrices = sourceVariants.map(v => getBaseProductPrice(product, v));
+              const effectivePrices = sourceVariants.map(v => getEffectiveProductPrice(product, v));
+              const uniquePrices = Array.from(new Set(effectivePrices));
               const basePrice = Number(product.price) || 0;
+              const minBasePrice = Math.min(...basePrices);
+              const minPrice = Math.min(...effectivePrices);
+              const hasSale = minPrice < minBasePrice;
               if (uniquePrices.length > 1) {
-                const minPrice = Math.min(...uniquePrices);
                 return (
                   <p className="text-xs text-muted-foreground font-bold" data-testid={`text-price-${product.id}`}>
                     <span className="text-[10px] font-normal text-gray-500">{t('startingFrom')} </span>
-                    {minPrice.toLocaleString()} <RiyalSign />
+                    {hasSale && <del className="mr-1 text-gray-400">{minBasePrice.toLocaleString()}</del>}
+                    <span className={hasSale ? "text-red-600" : ""}>{minPrice.toLocaleString()} <RiyalSign /></span>
                   </p>
                 );
               }
               const displayPrice = uniquePrices.length === 1 ? uniquePrices[0] : basePrice;
               return (
                 <p className="text-xs text-muted-foreground font-bold" data-testid={`text-price-${product.id}`}>
-                  {displayPrice.toLocaleString()} <RiyalSign />
+                  {hasSale && <del className="mr-1 text-gray-400">{minBasePrice.toLocaleString()}</del>}
+                  <span className={hasSale ? "text-red-600" : ""}>{displayPrice.toLocaleString()} <RiyalSign /></span>
                 </p>
               );
             })()}

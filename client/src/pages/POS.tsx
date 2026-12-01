@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
+import { getBaseProductPrice, getEffectiveProductPrice } from "@shared/pricing";
 import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Label } from "@/components/ui/label";
@@ -246,10 +247,7 @@ export default function POS() {
       // Prefer per-variant price (e.g. different sizes have different prices),
       // then fall back to product base price. This was the bug where staff
       // saw the wrong price after configuring per-variant pricing.
-      const variantPrice = Number((variant as any)?.price);
-      const finalPrice = Number.isFinite(variantPrice) && variantPrice > 0
-        ? variantPrice
-        : Number(product.price);
+      const finalPrice = getEffectiveProductPrice(product, variant);
       const newItem = {
         productId: product.id,
         variantSku: variant.sku,
@@ -510,7 +508,21 @@ export default function POS() {
                         </Button>
                       )}
                     </div>
-                    <p className="text-sm font-black">{product.price} SAR</p>
+                    {(() => {
+                      const variants = Array.isArray(product.variants) && product.variants.length
+                        ? product.variants
+                        : [null];
+                      const prices = variants.map((variant: any) => getEffectiveProductPrice(product, variant));
+                      const basePrices = variants.map((variant: any) => getBaseProductPrice(product, variant));
+                      const price = Math.min(...prices);
+                      const basePrice = Math.min(...basePrices);
+                      return (
+                        <p className="text-sm font-black">
+                          {price < basePrice && <del className="mr-1 text-muted-foreground">{basePrice}</del>}
+                          <span className={price < basePrice ? "text-red-600" : ""}>{price} SAR</span>
+                        </p>
+                      );
+                    })()}
                   </CardContent>
                 </Card>
               ))}

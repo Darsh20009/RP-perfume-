@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Product } from '@shared/schema';
+import { getEffectiveProductPrice } from '@shared/pricing';
 import { trackPixelEvent } from '@/lib/pixels';
 
 // ─── Server sync (debounced) for abandoned-cart tracking ────────────────────
@@ -87,7 +88,7 @@ export const useCart = create<CartStore>()(
                 productId: product.id,
                 variantSku: variant.sku,
                 quantity,
-                price: Number(variant?.price) > 0 ? Number(variant.price) : Number(product.price),
+                price: getEffectiveProductPrice(product, variant),
                 cost: Number(variant?.cost) > 0 ? Number(variant.cost) : Number(product.cost) || 0,
                 title: product.name,
                 image: variant.image || product.images[0] || "",
@@ -103,7 +104,7 @@ export const useCart = create<CartStore>()(
           trackPixelEvent("AddToCart", {
             contentId: product.id,
             contentName: product.name,
-            value: Number(variant?.price) > 0 ? Number(variant.price) : Number(product.price),
+            value: getEffectiveProductPrice(product, variant),
             currency: "SAR",
             numItems: quantity,
           });

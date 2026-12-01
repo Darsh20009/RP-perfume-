@@ -17,6 +17,7 @@ import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { MarketingBanners } from "@/components/marketing-banners";
 const logoImg = "/images/logos/logo-dark.png";
 import { useQuery } from "@tanstack/react-query";
+import { getBaseProductPrice, getEffectiveProductPrice } from "@shared/pricing";
 import brandCtaImg from "@assets/Screenshot_2026-04-16_at_2.09.21_PM_1777231488177.png";
 import menCategoryImg from "@assets/Screenshot_2026-04-27_at_8.03.23_PM_1777309823245.png";
 import womenCategoryImg from "@assets/Screenshot_2026-04-27_at_7.46.24_PM_1777310249418.png";
@@ -830,6 +831,9 @@ function FeaturedBestSellerCard({ isRtl, t, bestSellers }: { isRtl: boolean; t: 
     );
   }
 
+  const featuredVariant = product.variants?.[0] || null;
+  const productBasePrice = getBaseProductPrice(product, featuredVariant);
+  const productDisplayPrice = getEffectiveProductPrice(product, featuredVariant);
   const productImg = (product.images && product.images[0]) || (product.variants?.[0]?.image) || "/images/logos/logo-light.png";
   const bullets: string[] = (isRtl ? highlights?.highlights_ar : highlights?.highlights_en) || [];
   const tagline: string = (isRtl ? highlights?.tagline_ar : highlights?.tagline_en) || (isRtl ? product.description : (product.descriptionEn || product.description)) || "";
@@ -884,7 +888,10 @@ function FeaturedBestSellerCard({ isRtl, t, bestSellers }: { isRtl: boolean; t: 
                 </h3>
               </Link>
               <div className={`mt-1 flex items-center gap-1.5 ${isRtl ? "flex-row-reverse" : ""}`}>
-                <span className="text-[#DFB369] text-base md:text-lg font-bold">{Number(product.price).toFixed(0)}</span>
+                {productDisplayPrice < productBasePrice && (
+                  <del className="text-white/50 text-xs">{productBasePrice.toFixed(0)}</del>
+                )}
+                <span className="text-[#DFB369] text-base md:text-lg font-bold">{productDisplayPrice.toFixed(0)}</span>
                 <span className="text-[10px] text-white/70 font-bold"><RiyalSign /></span>
               </div>
 

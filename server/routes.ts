@@ -5,6 +5,7 @@ import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { insertProductSchema, insertOrderSchema, insertCouponSchema, insertCashShiftSchema, insertCategorySchema, insertBundleOfferSchema, insertBranchSchema, insertUserSchema } from "@shared/schema";
+import { getEffectiveProductPrice } from "@shared/pricing";
 import { seed } from "./seed";
 import multer from "multer";
 import path from "path";
@@ -1299,9 +1300,7 @@ ${allUrls.map(u => `  <url>
           return res.status(400).json({ message: "خيار المنتج غير صالح، حدّث السلة" });
         }
 
-        const variantPrice = Number((variant as any)?.price);
-        const productPrice = Number(product.price);
-        const authoritativePrice = Number.isFinite(variantPrice) && variantPrice > 0 ? variantPrice : productPrice;
+        const authoritativePrice = getEffectiveProductPrice(product, variant);
         const variantCost = Number((variant as any)?.cost);
         const productCost = Number(product.cost);
         const authoritativeCost = Number.isFinite(variantCost) && variantCost > 0 ? variantCost : productCost;

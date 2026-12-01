@@ -138,7 +138,11 @@ export default function () {
     }
 
     const variant = product.variants.find(item => item.sku === TEST_VARIANT_SKU);
-    const price = Number(variant.price) > 0 ? Number(variant.price) : Number(product.price);
+    const basePrice = Number(variant.price) > 0 ? Number(variant.price) : Number(product.price);
+    const salePrice = Number(product.salePrice);
+    const price = product.isOnSale && Number.isFinite(salePrice) && salePrice > 0 && salePrice < basePrice
+      ? salePrice
+      : basePrice;
     const cost = Number(variant.cost) > 0 ? Number(variant.cost) : Number(product.cost) || 0;
     if (!Number.isFinite(price) || price <= 0) {
       errorRate.add(1);

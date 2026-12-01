@@ -3,6 +3,7 @@ import test from "node:test";
 import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
 import { calculateCouponAdjustment, calculateOrderAmounts } from "./order-pricing";
 import { insertOrderSchema } from "../shared/schema";
+import { getEffectiveProductPrice } from "../shared/pricing";
 
 test("online orders stay attached to the authenticated customer", () => {
   const result = resolveOrderIdentity(
@@ -157,4 +158,12 @@ test("coupon rules respect product/category targets and cashback caps", () => {
     value: 20,
     maxCashback: 8,
   }, lines, 150), { discount: 0, cashback: 8 });
+});
+
+test("an active sale price applies consistently to variants without raising cheaper variants", () => {
+  const product = { price: "100", isOnSale: true, salePrice: "79" };
+  assert.equal(getEffectiveProductPrice(product, { price: "100" }), 79);
+  assert.equal(getEffectiveProductPrice(product, { price: "150" }), 79);
+  assert.equal(getEffectiveProductPrice(product, { price: "70" }), 70);
+  assert.equal(getEffectiveProductPrice({ ...product, isOnSale: false }, { price: "100" }), 100);
 });

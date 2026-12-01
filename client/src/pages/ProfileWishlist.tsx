@@ -6,6 +6,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { Product } from "@shared/schema";
 import { RiyalSign } from "@/components/RiyalSign";
+import { getBaseProductPrice, getEffectiveProductPrice } from "@shared/pricing";
 
 export default function ProfileWishlist() {
   const { language } = useLanguage();
@@ -82,7 +83,10 @@ export default function ProfileWishlist() {
                 <div className="p-3">
                   <p className="font-black text-sm text-slate-900 truncate">{product.name}</p>
                   <p className="text-xs font-bold text-slate-800 mt-1">
-                    {Number(product.price).toLocaleString()} <RiyalSign />
+                    {getEffectiveProductPrice(product) < getBaseProductPrice(product) && (
+                      <del className="mr-1 text-muted-foreground">{getBaseProductPrice(product).toLocaleString()}</del>
+                    )}
+                    {getEffectiveProductPrice(product).toLocaleString()} <RiyalSign />
                   </p>
                 </div>
               </Link>

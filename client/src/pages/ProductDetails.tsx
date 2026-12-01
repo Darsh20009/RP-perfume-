@@ -16,6 +16,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import type { ProductReview } from "@shared/schema";
+import { getBaseProductPrice, getEffectiveProductPrice } from "@shared/pricing";
 import { RiyalSign } from "@/components/RiyalSign";
 
 export default function ProductDetails() {
@@ -228,8 +229,8 @@ export default function ProductDetails() {
 
   // Compute variant price range from all variants
   const variantPriceValues = useMemo(() =>
-    variants.map((v: any) => Number(v.price)).filter((p: number) => !isNaN(p) && p > 0),
-    [variants]
+    variants.map((v: any) => getEffectiveProductPrice(product, v)).filter((p: number) => Number.isFinite(p) && p > 0),
+    [variants, product]
   );
   const minVariantPrice = useMemo(() => variantPriceValues.length > 0 ? Math.min(...variantPriceValues) : 0, [variantPriceValues]);
   const maxVariantPrice = useMemo(() => variantPriceValues.length > 0 ? Math.max(...variantPriceValues) : 0, [variantPriceValues]);
@@ -238,20 +239,22 @@ export default function ProductDetails() {
   // Get price for a specific size under the currently selected color
   const getSizeVariantPrice = (size: string): number | null => {
     const v = variants.find((v: any) => v.color === selectedColor && v.size === size);
-    const p = Number(v?.price);
-    return !isNaN(p) && p > 0 ? p : null;
+    return v ? getEffectiveProductPrice(product, v) : null;
   };
 
   // Determine what price to display
   const displayedPrice = useMemo(() => {
-    const variantPrice = Number(selectedVariant?.price);
-    if (!isNaN(variantPrice) && variantPrice > 0) return { type: 'single' as const, value: variantPrice };
+    if (selectedVariant) {
+      return { type: 'single' as const, value: getEffectiveProductPrice(product, selectedVariant) };
+    }
     if (hasVariantPrices) {
       if (minVariantPrice === maxVariantPrice) return { type: 'single' as const, value: minVariantPrice };
       return { type: 'range' as const, min: minVariantPrice, max: maxVariantPrice };
     }
-    return { type: 'single' as const, value: Number(product?.price ?? 0) };
-  }, [selectedVariant, hasVariantPrices, minVariantPrice, maxVariantPrice, product?.price]);
+    return { type: 'single' as const, value: getEffectiveProductPrice(product) };
+  }, [selectedVariant, hasVariantPrices, minVariantPrice, maxVariantPrice, product]);
+  const originalDisplayedPrice = getBaseProductPrice(product, selectedVariant);
+  const hasDisplayedSale = displayedPrice.type === "single" && displayedPrice.value < originalDisplayedPrice;
   
   // Get variant images grouped by color
   const colorImages: Record<string, string> = {};
@@ -346,7 +349,7 @@ export default function ProductDetails() {
     setTimeout(() => setIsAnimating(false), 1000);
   };
 
-  const currentPrice = selectedVariant?.price ?? product.price;
+  const currentPrice = getEffectiveProductPrice(product, selectedVariant);
   const stockCount = typeof (product as any).stock === "number" ? (product as any).stock : 1;
 
   return (
@@ -511,6 +514,11 @@ export default function ProductDetails() {
                       </>
                     ) : (
                       <>
+                        {hasDisplayedSale && (
+                          <del className="mr-2 text-base text-black/40">
+                            {originalDisplayedPrice.toLocaleString()} <RiyalSign />
+                          </del>
+                        )}
                         {displayedPrice.value.toLocaleString()} <RiyalSign />
                       </>
                     )}
@@ -673,7 +681,7 @@ export default function ProductDetails() {
             </div>
 
             {/* Installment Plans Section */}
-            <InstallmentSection price={product.price} language={language} />
+              <InstallmentSection price={currentPrice} language={language} />
 
             <Button 
               size="lg" 
