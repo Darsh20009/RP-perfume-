@@ -16,6 +16,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { motion, AnimatePresence } from "framer-motion";
 import { insertProductSchema, type InsertProduct, orderStatuses, employeePermissions, insertUserSchema, type InsertUser } from "@shared/schema";
 import { api } from "@shared/routes";
+import { canAccessAdminLink, canAccessAdminTab, firstAccessibleAdminTab } from "@shared/admin-navigation";
 import { Loader2, Plus, DollarSign, ShoppingCart, TrendingUp, BarChart3, ArrowUpRight, ArrowDownRight, Trash2, Search, Filter, ChevronDown, CheckCircle2, XCircle, Truck, PackageCheck, AlertCircle, LayoutGrid, Tag, Edit, ArrowRight, LogOut, Package, Building, Building2, User as UserIcon, History, Monitor, Clock, Settings2, Landmark, Save, CreditCard, ToggleLeft, ToggleRight, Megaphone, Send, Bike, Phone, Users, Bell, Globe, Menu, X, Star, Zap, Activity, Shield, ChevronRight, Home, RefreshCw, Eye, EyeOff, Wallet, MoreVertical, ImageIcon, Pencil, Store, RotateCcw, CalendarClock, Award, TrendingDown, Timer, MapPin, Sparkles, FileText, Brain } from "lucide-react";
 import { Link } from "wouter";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -1839,11 +1840,11 @@ const OrdersTable = memo(() => {
   const { toast } = useToast();
   const [filter, setFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const { data: orders, isLoading } = useQuery({
+  const { data: orders, isLoading, isError, refetch } = useQuery({
     queryKey: ["/api/orders"],
     queryFn: async () => {
       const res = await fetch("/api/orders");
-      if (!res.ok) throw new Error("Failed to fetch orders");
+      if (!res.ok) throw new Error("تعذر تحميل الطلبات");
       return res.json();
     }
   });
@@ -1925,6 +1926,12 @@ const OrdersTable = memo(() => {
   }, [orders, filter, searchTerm]);
 
   if (isLoading) return <Loader2 className="animate-spin mx-auto" />;
+  if (isError) return (
+    <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-red-900" role="alert">
+      <p className="font-bold">تعذر تحميل الطلبات</p>
+      <Button variant="outline" className="mt-4" onClick={() => void refetch()}>إعادة المحاولة</Button>
+    </div>
+  );
 
   const getStatusBadge = (status: string) => {
     switch(status) {
@@ -2718,10 +2725,11 @@ const statusLabels: Record<string, string> = {
 };
 
 const OrdersManagement = memo(() => {
-  const { data: orders, isLoading } = useQuery({
+  const { data: orders, isLoading, isError, refetch } = useQuery({
     queryKey: ["/api/orders"],
     queryFn: async () => {
-      const res = await fetch("/api/orders");
+      const res = await fetch("/api/orders", { credentials: "include" });
+      if (!res.ok) throw new Error("تعذر تحميل الطلبات");
       return res.json();
     }
   });
@@ -2783,6 +2791,12 @@ const OrdersManagement = memo(() => {
   if (isLoading) return (
     <div className="flex items-center justify-center h-64">
       <Loader2 className="animate-spin w-8 h-8 text-slate-300" />
+    </div>
+  );
+  if (isError) return (
+    <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50 p-6 text-center text-red-900" role="alert">
+      <p className="font-bold">تعذر تحميل الطلبات</p>
+      <Button variant="outline" onClick={() => void refetch()}>إعادة المحاولة</Button>
     </div>
   );
 
@@ -5508,12 +5522,6 @@ const AdminSidebar = ({ activeTab, onTabChange, pendingOrders, mobileOpen = fals
   const { user, logout: handleLogout } = useAuth();
   const [, setLocation] = useLocation();
   const [collapsed, setCollapsed] = useState(false);
-  const [time, setTime] = useState(new Date());
-
-  useEffect(() => {
-    const iv = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(iv);
-  }, []);
 
   const logout = () => {
     handleLogout(undefined, { onSuccess: () => setLocation("/") });
@@ -5594,6 +5602,13 @@ const AdminSidebar = ({ activeTab, onTabChange, pendingOrders, mobileOpen = fals
     { label: "تقارير النقد", icon: DollarSign, url: "/cash-report" },
     { label: "المتجر", icon: Globe, url: "/" },
   ];
+  const visibleGroups = groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => canAccessAdminTab(user, item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
+  const visibleExternalLinks = externalLinks.filter((link) => canAccessAdminLink(user, link.url));
 
   // On mobile, every nav click should also close the drawer
   const handleTabChange = (tab: string) => {
@@ -5660,7 +5675,7 @@ const AdminSidebar = ({ activeTab, onTabChange, pendingOrders, mobileOpen = fals
             </div>
             <div className="overflow-hidden">
               <p className="font-bold text-xs text-[#2B2B60] truncate">{user?.name || "المدير"}</p>
-              <p className="text-[9px] text-slate-400 tabular-nums">{time.toLocaleTimeString("ar-SA")}</p>
+              <p className="text-[9px] text-slate-400 tabular-nums">{new Date().toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</p>
             </div>
           </div>
         </div>
@@ -5668,7 +5683,7 @@ const AdminSidebar = ({ activeTab, onTabChange, pendingOrders, mobileOpen = fals
 
       {/* Navigation */}
       <nav className="relative z-10 flex-1 overflow-y-auto py-3 px-2 space-y-0.5 no-scrollbar">
-        {groups.map((group) => (
+        {visibleGroups.map((group) => (
           <div key={group.label}>
             {!collapsed && (
               <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest px-3 pt-3 pb-1.5">{group.label}</p>
@@ -5706,7 +5721,7 @@ const AdminSidebar = ({ activeTab, onTabChange, pendingOrders, mobileOpen = fals
             <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest px-3 pt-3 pb-1.5">روابط سريعة</p>
           </div>
         )}
-        {externalLinks.map((link) => (
+        {visibleExternalLinks.map((link) => (
           <Link key={link.url} href={link.url}>
             <div
               title={collapsed ? link.label : undefined}
@@ -5766,7 +5781,6 @@ export default function Admin() {
   const { user, isLoading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const [activeTab, setActiveTab] = useState("overview");
-  const [time, setTime] = useState(new Date());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Lock body scroll while drawer is open
@@ -5777,31 +5791,37 @@ export default function Admin() {
     }
   }, [mobileMenuOpen]);
 
-  const { data: allOrders } = useQuery({
-    queryKey: ["/api/orders"],
-    queryFn: async () => { const r = await fetch("/api/orders"); return r.ok ? r.json() : []; },
+  const { data: pendingOrderCount, isError: ordersCountError } = useQuery<{ count: number }>({
+    queryKey: ["/api/admin/pending-order-count"],
+    queryFn: async () => {
+      const response = await fetch("/api/admin/pending-order-count", { credentials: "include" });
+      if (!response.ok) throw new Error("تعذر تحميل عدد الطلبات المعلقة");
+      return response.json();
+    },
     enabled: !!user && ['admin', 'assistant_manager', 'tech_support', 'accountant', 'legal_consultant'].includes(user.role),
+    staleTime: 15_000,
     refetchInterval: 30000,
   });
 
-  const pendingCount = (allOrders || []).filter((o: any) => o.status === "pending_payment").length;
-
-  useEffect(() => {
-    const iv = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(iv);
-  }, []);
+  const pendingCount = Number(pendingOrderCount?.count) || 0;
 
   // Keep this list aligned with the staff roles accepted by /api/auth/login.
   // Otherwise a valid employee login can reach /admin and then be immediately
   // sent away by this page.
   const adminRoles = ['admin', 'assistant_manager', 'tech_support', 'accountant', 'legal_consultant', 'employee', 'support', 'cashier'];
   const isStaff = user && adminRoles.includes(user.role);
+  const firstAccessibleTab = firstAccessibleAdminTab(user);
 
   useEffect(() => {
     if (!authLoading && !isStaff) {
       setLocation("/");
     }
   }, [authLoading, isStaff, setLocation]);
+
+  useEffect(() => {
+    if (!user || user.role === "admin" || canAccessAdminTab(user, activeTab) || !firstAccessibleTab) return;
+    setActiveTab(firstAccessibleTab);
+  }, [user, activeTab, firstAccessibleTab]);
 
   if (authLoading) return (
     <div className="flex h-screen items-center justify-center bg-[#FFFFFF]">
@@ -5816,6 +5836,16 @@ export default function Admin() {
       <div className="w-12 h-12 border-2 border-slate-200 border-t-[#DFB369] rounded-full animate-spin" />
     </div>
   );
+  if (user?.role !== "admin" && !firstAccessibleTab) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-center" dir="rtl">
+        <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          <h1 className="text-lg font-black text-slate-900">لا توجد صلاحيات للوحة الإدارة</h1>
+          <p className="mt-2 text-sm text-slate-600">اطلب من المدير تعيين صلاحية واحدة على الأقل لحسابك.</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-full bg-[#FFFFFF] text-[#2B2B60] overflow-hidden" dir="rtl">
@@ -5844,7 +5874,7 @@ export default function Admin() {
             </button>
             <div className="min-w-0">
               <h1 className="text-sm font-black text-[#2B2B60] tracking-tight truncate">{pageTitles[activeTab] || "لوحة التحكم"}</h1>
-              <p className="text-[9px] text-slate-400 tabular-nums truncate hidden sm:block">{time.toLocaleDateString("ar-SA", { weekday: "long", month: "long", day: "numeric" })}</p>
+              <p className="text-[9px] text-slate-400 tabular-nums truncate hidden sm:block">{new Date().toLocaleDateString("ar-SA", { weekday: "long", month: "long", day: "numeric" })}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
@@ -5858,6 +5888,11 @@ export default function Admin() {
                 <span className="hidden sm:inline">{pendingCount} طلب بانتظار مراجعة الدفع</span>
                 <span className="sm:hidden">{pendingCount}</span>
               </button>
+            )}
+            {ordersCountError && (
+              <span className="hidden md:inline text-xs font-bold text-red-600" role="status">
+                تعذر تحديث الطلبات
+              </span>
             )}
             <NotificationBell />
             <button

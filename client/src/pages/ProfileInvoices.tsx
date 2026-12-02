@@ -10,13 +10,28 @@ import riyalIconUrl from "@assets/dummy_1777292322734.png";
 // Inline <img> for use inside the printable HTML string (different window/document).
 const RIYAL_IMG = `<img src="${typeof window !== "undefined" ? window.location.origin : ""}${riyalIconUrl}" alt="ر.س" style="height:0.85em;width:auto;display:inline-block;vertical-align:-0.08em;margin:0 0.18em 0 0.05em;object-fit:contain;" />`;
 
+function escapeHtml(value: unknown) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function printInvoice(invoice: Invoice, language: string) {
   const isAr = language === "ar";
+  const rawStatus = String((invoice as any).status || "");
+  const statusLabel = rawStatus === "paid"
+    ? (isAr ? "مدفوعة" : "PAID")
+    : ["pending", "draft", "issued"].includes(rawStatus)
+      ? (isAr ? "معلقة" : "PENDING")
+      : escapeHtml(rawStatus);
   const html = `<!DOCTYPE html>
 <html dir="${isAr ? "rtl" : "ltr"}" lang="${isAr ? "ar" : "en"}">
 <head>
   <meta charset="UTF-8" />
-  <title>${isAr ? "فاتورة" : "Invoice"} ${invoice.invoiceNumber}</title>
+  <title>${isAr ? "فاتورة" : "Invoice"} ${escapeHtml(invoice.invoiceNumber)}</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: 'Segoe UI', Arial, sans-serif; color: #111; background: #fff; padding: 32px; font-size: 13px; }
@@ -50,10 +65,10 @@ function printInvoice(invoice: Invoice, language: string) {
       <div class="brand-sub">${isAr ? "فاتورة ضريبية" : "Tax Invoice"}</div>
     </div>
     <div class="invoice-meta">
-      <div class="inv-num">${invoice.invoiceNumber}</div>
+      <div class="inv-num">${escapeHtml(invoice.invoiceNumber)}</div>
       <div class="inv-date">${isAr ? "تاريخ الإصدار:" : "Issue Date:"} ${format(new Date(invoice.issueDate), "yyyy-MM-dd")}</div>
       ${invoice.dueDate ? `<div class="inv-date">${isAr ? "تاريخ الاستحقاق:" : "Due Date:"} ${format(new Date(invoice.dueDate), "yyyy-MM-dd")}</div>` : ""}
-      <div style="margin-top:6px"><span class="status-badge">${(invoice as any).status === "paid" ? (isAr ? "مدفوعة" : "PAID") : ["pending","draft","issued"].includes((invoice as any).status) ? (isAr ? "معلقة" : "PENDING") : (invoice as any).status}</span></div>
+      <div style="margin-top:6px"><span class="status-badge">${statusLabel}</span></div>
     </div>
   </div>
 
@@ -66,7 +81,7 @@ function printInvoice(invoice: Invoice, language: string) {
     ${invoice.customerId ? `<div class="info-block">
       <div class="section-title">${isAr ? "إلى" : "To"}</div>
       <p><strong>${isAr ? "العميل" : "Customer"}</strong></p>
-      <p>${invoice.customerId}</p>
+      <p>${escapeHtml(invoice.customerId)}</p>
     </div>` : ""}
   </div>
 
@@ -85,8 +100,8 @@ function printInvoice(invoice: Invoice, language: string) {
       <tbody>
         ${(invoice.items as any[]).map((item: any) => `
         <tr>
-          <td>${item.description || item.name || ""}</td>
-          <td style="text-align:center">${item.quantity || 1}</td>
+          <td>${escapeHtml(item.description || item.name || "")}</td>
+          <td style="text-align:center">${escapeHtml(item.quantity || 1)}</td>
           <td style="text-align:${isAr ? "left" : "right"}">${Number(item.unitPrice || item.price || 0).toFixed(2)} ${RIYAL_IMG}</td>
           <td style="text-align:${isAr ? "left" : "right"}">${Number(item.total || (item.quantity || 1) * (item.unitPrice || item.price || 0)).toFixed(2)} ${RIYAL_IMG}</td>
         </tr>`).join("")}
@@ -101,7 +116,7 @@ function printInvoice(invoice: Invoice, language: string) {
     <div class="total-row"><span>${isAr ? "الإجمالي الكلي" : "Grand Total"}</span><span>${Number(invoice.total).toFixed(2)} ${RIYAL_IMG}</span></div>
   </div>
 
-  ${invoice.notes ? `<div class="section" style="margin-top:24px"><div class="section-title">${isAr ? "ملاحظات" : "Notes"}</div><p style="font-size:12px;color:#555">${invoice.notes}</p></div>` : ""}
+  ${invoice.notes ? `<div class="section" style="margin-top:24px"><div class="section-title">${isAr ? "ملاحظات" : "Notes"}</div><p style="font-size:12px;color:#555">${escapeHtml(invoice.notes)}</p></div>` : ""}
 
   <div class="footer">
     عطور آر اف &bull; ${isAr ? "شكراً لتعاملكم معنا" : "Thank you for your business"}
@@ -121,11 +136,19 @@ export default function ProfileInvoices() {
   const isAr = language === "ar";
   const [viewing, setViewing] = useState<Invoice | null>(null);
 
-  const { data: invoices, isLoading } = useQuery<Invoice[]>({
+  const { data: invoices, isLoading, isError, refetch } = useQuery<Invoice[]>({
     queryKey: ["/api/invoices"],
   });
 
   if (isLoading) return <div className="p-8 text-center">{t("loading")}</div>;
+  if (isError) return (
+    <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-red-900" role="alert">
+      <p className="font-bold">{isAr ? "تعذر تحميل الفواتير" : "Could not load invoices"}</p>
+      <button onClick={() => void refetch()} className="mt-4 rounded-lg border border-red-300 px-4 py-2 text-sm font-bold">
+        {isAr ? "إعادة المحاولة" : "Try again"}
+      </button>
+    </div>
+  );
 
   return (
     <div className="space-y-6" dir={isAr ? "rtl" : "ltr"}>

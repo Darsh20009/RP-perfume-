@@ -21,6 +21,13 @@ import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } f
 import { calculateCouponAdjustment, calculateOrderAmounts, roundMoney } from "./order-pricing";
 import { buildInvoiceLineBreakdowns } from "./invoice-pricing";
 import { canReadInvoice } from "./invoice-access";
+import {
+  canManageCashShift,
+  canViewCashShiftReport,
+  getCashShiftActorId,
+  isCashShiftAdmin,
+  resolveCashShiftBranch,
+} from "./cash-shift-policy";
 import { fireNotify, fireNotifyAdmins, VAPID_PUBLIC_KEY } from "./notifications";
 import {
   initiateCardPayment, verify3DS, initiateSTPay, verifySTCPay,
@@ -952,6 +959,18 @@ ${allUrls.map(u => `  <url>
     };
   };
 
+  app.get("/api/admin/pending-order-count", checkPermission("orders.view"), async (_req, res) => {
+    try {
+      const { OrderModel } = await import("./models");
+      const count = await OrderModel.countDocuments({ status: "pending_payment" });
+      res.set("Cache-Control", "private, no-store");
+      res.json({ count });
+    } catch (err: any) {
+      console.error("[API] pending-order-count error:", err?.message);
+      res.status(500).json({ message: "تعذر تحميل عدد الطلبات المعلقة" });
+    }
+  });
+
   // Branch staff access — requires assignment to a branch and a branch permission (or admin role).
   const branchAccess = (req: any, res: any, next: any) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
@@ -1110,18 +1129,23 @@ ${allUrls.map(u => `  <url>
       const user = req.user as any;
       if (user.role === "admin" || (user.permissions && user.permissions.includes("orders.view"))) {
         const orders = await storage.getOrders();
-        const enriched = await Promise.all(orders.map(async (order: any) => {
+        const missingCustomerIds = [...new Set(orders
+          .filter((order: any) => !order.customerName && order.userId)
+          .map((order: any) => String(order.userId)))];
+        const customers = missingCustomerIds.length
+          ? await UserModel.find({ _id: { $in: missingCustomerIds } }).select("_id name phone email").lean()
+          : [];
+        const customerById = new Map(customers.map((customer: any) => [String(customer._id), customer]));
+        const enriched = orders.map((order: any) => {
           if (order.customerName) return order;
-          try {
-            const customer = await storage.getUser(order.userId);
-            return {
-              ...order,
-              customerName: customer?.name || "عميل زائر",
-              customerPhone: customer?.phone || order.customerPhone || "",
-              customerEmail: customer?.email || "",
-            };
-          } catch { return order; }
-        }));
+          const customer = customerById.get(String(order.userId));
+          return {
+            ...order,
+            customerName: customer?.name || "عميل زائر",
+            customerPhone: customer?.phone || order.customerPhone || "",
+            customerEmail: customer?.email || "",
+          };
+        });
         res.json(enriched);
       } else {
         const orders = await storage.getOrdersByUser(user.id || user._id);
@@ -1129,7 +1153,7 @@ ${allUrls.map(u => `  <url>
       }
     } catch (err: any) {
       console.error("[API] orders.list error:", err?.message);
-      res.json([]);
+      res.status(500).json({ message: "تعذر تحميل الطلبات حالياً" });
     }
   });
 
@@ -1197,7 +1221,7 @@ ${allUrls.map(u => `  <url>
       res.json(visible);
     } catch (err: any) {
       console.error("[API] orders.my error:", err?.message);
-      res.json([]);
+      res.status(500).json({ message: "تعذر تحميل طلباتك حالياً" });
     }
   });
 
@@ -2496,7 +2520,7 @@ ${allUrls.map(u => `  <url>
   });
 
   // Cash Shifts
-  app.get("/api/pos/shifts/active", async (req, res) => {
+  app.get("/api/pos/shifts/active", checkPermission("pos.access"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
       const user = req.user as any;
@@ -2504,19 +2528,31 @@ ${allUrls.map(u => `  <url>
       res.json(shift || null);
     } catch (err: any) {
       console.error("[API] shifts.active error:", err?.message);
-      res.json(null);
+      res.status(500).json({ message: "تعذر تحميل الوردية الحالية" });
     }
   });
 
-  app.post("/api/pos/shifts", async (req, res) => {
+  app.post("/api/pos/shifts", checkPermission("pos.access"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
       const user = req.user as any;
+      const actorId = getCashShiftActorId(user);
+      const branch = resolveCashShiftBranch(user, req.body?.branchId);
+      const openingBalance = Number(req.body?.openingBalance);
+      if (!actorId) return res.sendStatus(403);
+      if (!branch.ok) return res.status(403).json({ message: "لا يمكنك فتح وردية في هذا الفرع" });
+      if (!Number.isFinite(openingBalance) || openingBalance < 0) {
+        return res.status(400).json({ message: "الرصيد الافتتاحي غير صالح" });
+      }
+      if (await storage.getActiveShift(actorId)) {
+        return res.status(409).json({ message: "لديك وردية مفتوحة بالفعل" });
+      }
       const shift = await storage.createCashShift({
-        ...req.body,
-        cashierId: user.id || user._id,
+        branchId: branch.branchId || "main",
+        cashierId: actorId,
+        openingBalance,
         openedAt: new Date(),
-        status: "open"
+        status: "open",
       });
       res.status(201).json(shift);
     } catch (err: any) {
@@ -2878,27 +2914,42 @@ ${allUrls.map(u => `  <url>
   });
 
   // Cash Shifts (alias routes used by CashDrawer.tsx)
-  app.get("/api/cash-shifts", async (req, res) => {
-    if (!req.isAuthenticated()) return res.sendStatus(401);
-    try {
-      const branchId = req.query.branchId as string | undefined;
-      const shifts = await storage.getCashShifts(branchId);
-      res.json(shifts);
-    } catch (err: any) {
-      console.error("[API] cash-shifts.list error:", err?.message);
-      res.json([]);
-    }
-  });
-
-  app.post("/api/cash-shifts/open", async (req, res) => {
+  app.get("/api/cash-shifts", checkPermission("pos.access"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
       const user = req.user as any;
+      const branch = resolveCashShiftBranch(user, req.query.branchId);
+      if (!branch.ok) return res.status(403).json({ message: "لا يمكنك عرض ورديات هذا الفرع" });
+      const cashierId = isCashShiftAdmin(user) ? undefined : getCashShiftActorId(user);
+      const shifts = await storage.getCashShifts(branch.branchId, cashierId);
+      res.json(shifts);
+    } catch (err: any) {
+      console.error("[API] cash-shifts.list error:", err?.message);
+      res.status(500).json({ message: "تعذر تحميل الورديات حالياً" });
+    }
+  });
+
+  app.post("/api/cash-shifts/open", checkPermission("pos.access"), async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    try {
+      const user = req.user as any;
+      const actorId = getCashShiftActorId(user);
+      const branch = resolveCashShiftBranch(user, req.body?.branchId);
+      const openingBalance = Number(req.body?.openingBalance);
+      if (!actorId) return res.sendStatus(403);
+      if (!branch.ok) return res.status(403).json({ message: "لا يمكنك فتح وردية في هذا الفرع" });
+      if (!Number.isFinite(openingBalance) || openingBalance < 0) {
+        return res.status(400).json({ message: "الرصيد الافتتاحي غير صالح" });
+      }
+      if (await storage.getActiveShift(actorId)) {
+        return res.status(409).json({ message: "لديك وردية مفتوحة بالفعل" });
+      }
       const shift = await storage.createCashShift({
-        ...req.body,
-        cashierId: user.id || user._id,
+        branchId: branch.branchId || "main",
+        cashierId: actorId,
+        openingBalance,
         openedAt: new Date(),
-        status: "open"
+        status: "open",
       });
       res.status(201).json(shift);
     } catch (err: any) {
@@ -2907,29 +2958,53 @@ ${allUrls.map(u => `  <url>
     }
   });
 
-  app.patch("/api/cash-shifts/:id/close", async (req, res) => {
+  app.patch("/api/cash-shifts/:id/close", checkPermission("pos.access"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
+      const user = req.user as any;
+      const existing = await storage.getCashShift(req.params.id);
+      if (!existing) return res.status(404).json({ message: "الوردية غير موجودة" });
+      if (!canManageCashShift(user, existing)) return res.status(404).json({ message: "الوردية غير موجودة" });
+      if (existing.status !== "open") return res.status(409).json({ message: "الوردية مغلقة بالفعل" });
+      const actualCash = Number(req.body?.actualCash);
+      if (!Number.isFinite(actualCash) || actualCash < 0) {
+        return res.status(400).json({ message: "الرصيد الفعلي غير صالح" });
+      }
+      const difference = Math.round((actualCash - Number(existing.openingBalance || 0) + Number.EPSILON) * 100) / 100;
       const shift = await storage.updateCashShift(req.params.id, {
-        ...req.body,
+        actualCash,
+        closingBalance: actualCash,
+        difference,
         closedAt: new Date(),
         status: "closed"
-      });
+      }, isCashShiftAdmin(user) ? undefined : getCashShiftActorId(user));
       res.json(shift);
     } catch (err: any) {
       console.error("[API] cash-shifts.close error:", err?.message);
-      res.status(500).json({ message: "خطأ في إغلاق الوردية" });
+      res.status(err?.message === "Shift not found" ? 409 : 500).json({
+        message: err?.message === "Shift not found" ? "الوردية أُغلقت بالفعل" : "تعذر إغلاق الوردية حالياً",
+      });
     }
   });
 
-  app.get("/api/cash-shifts/branch/:branchId/report", async (req, res) => {
+  app.get("/api/cash-shifts/branch/:branchId/report", checkPermission("reports.view"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
+      if (!canViewCashShiftReport(req.user as any, req.params.branchId)) {
+        return res.status(403).json({ message: "لا يمكنك عرض تقرير هذا الفرع" });
+      }
       const shifts = await storage.getCashShifts(req.params.branchId);
       const completed = shifts.filter((s: any) => s.status === "closed");
-      const totalSales = completed.reduce((sum: number, s: any) => sum + (parseFloat(s.totalSales) || 0), 0);
-      const totalExpenses = completed.reduce((sum: number, s: any) => sum + (parseFloat(s.totalExpenses) || 0), 0);
-      res.json({ shifts: completed, totalSales, totalExpenses, netCash: totalSales - totalExpenses });
+      const totalOpened = completed.reduce((sum: number, s: any) => sum + (Number(s.openingBalance) || 0), 0);
+      const totalActual = completed.reduce((sum: number, s: any) => sum + (Number(s.actualCash) || 0), 0);
+      const totalDifference = completed.reduce((sum: number, s: any) => sum + (Number(s.difference) || 0), 0);
+      res.json({
+        shifts: completed,
+        totalOpened: round2(totalOpened),
+        totalActual: round2(totalActual),
+        totalDifference: round2(totalDifference),
+        totalShifts: completed.length,
+      });
     } catch (err: any) {
       console.error("[API] cash-shifts.report error:", err?.message);
       res.status(500).json({ message: "خطأ في تقرير الوردية" });
@@ -3306,14 +3381,31 @@ ${allUrls.map(u => `  <url>
     }
   });
 
-  app.patch("/api/pos/shifts/:id", async (req, res) => {
+  app.patch("/api/pos/shifts/:id", checkPermission("pos.access"), async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
-      const shift = await storage.updateCashShift(req.params.id, req.body);
+      const user = req.user as any;
+      const existing = await storage.getCashShift(req.params.id);
+      if (!existing || !canManageCashShift(user, existing)) return res.status(404).json({ message: "الوردية غير موجودة" });
+      if (req.body?.status !== "closed") return res.status(400).json({ message: "يسمح هذا المسار بإغلاق الوردية فقط" });
+      const actualCash = Number(req.body?.actualCash);
+      if (!Number.isFinite(actualCash) || actualCash < 0) {
+        return res.status(400).json({ message: "الرصيد الفعلي غير صالح" });
+      }
+      const difference = round2(actualCash - Number(existing.openingBalance || 0));
+      const shift = await storage.updateCashShift(req.params.id, {
+        actualCash,
+        closingBalance: actualCash,
+        difference,
+        status: "closed",
+        closedAt: new Date(),
+      }, isCashShiftAdmin(user) ? undefined : getCashShiftActorId(user));
       res.json(shift);
     } catch (err: any) {
       console.error("[API] shifts.update error:", err?.message);
-      res.status(500).json({ message: "خطأ في تحديث الوردية" });
+      res.status(err?.message === "Shift not found" ? 409 : 500).json({
+        message: err?.message === "Shift not found" ? "الوردية أُغلقت بالفعل" : "تعذر تحديث الوردية حالياً",
+      });
     }
   });
 
@@ -3802,11 +3894,14 @@ ${allUrls.map(u => `  <url>
     if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
       const user = req.user as any;
-      const invoices = await storage.getInvoices(user.role === "admin" ? undefined : user.id);
+      const isAdmin = user.role === "admin" || user.isAdmin === true;
+      const viewerId = String(user.id || user._id || "");
+      if (!isAdmin && !viewerId) return res.sendStatus(403);
+      const invoices = await storage.getInvoices(isAdmin ? undefined : viewerId);
       res.json(invoices);
     } catch (err: any) {
       console.error("[API] invoices.list error:", err?.message);
-      res.json([]);
+      res.status(500).json({ message: "تعذر تحميل الفواتير حالياً" });
     }
   });
 

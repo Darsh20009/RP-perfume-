@@ -24,11 +24,11 @@ export default function CashDrawer() {
   const [isOpenDialogOpen, setIsOpenDialogOpen] = useState(false);
   const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
 
-  const { data: shifts, isLoading } = useQuery({
+  const { data: shifts, isLoading, isError, refetch } = useQuery({
     queryKey: ["/api/cash-shifts"],
     queryFn: async () => {
-      const response = await fetch("/api/cash-shifts");
-      if (!response.ok) throw new Error("Failed to fetch shifts");
+      const response = await fetch("/api/cash-shifts", { credentials: "include" });
+      if (!response.ok) throw new Error("تعذر تحميل الورديات");
       return response.json() as Promise<CashShift[]>;
     },
   });
@@ -60,7 +60,6 @@ export default function CashDrawer() {
       if (!activeShift?.id) throw new Error("لا توجد وردية مفتوحة");
       const res = await apiRequest("PATCH", `/api/cash-shifts/${activeShift.id}/close`, {
         actualCash: Number(actualCash) || 0,
-        expectedCash: activeShift.openingBalance || 0,
       });
       return res.json();
     },
@@ -81,6 +80,14 @@ export default function CashDrawer() {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="h-8 w-8 animate-spin text-[#DFB369]" />
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div className="flex min-h-[400px] flex-col items-center justify-center gap-4 p-6 text-center" role="alert">
+        <p className="font-bold text-red-800">تعذر تحميل بيانات الصندوق</p>
+        <Button onClick={() => void refetch()} variant="outline">إعادة المحاولة</Button>
       </div>
     );
   }
@@ -148,6 +155,9 @@ export default function CashDrawer() {
                     <span className="text-gray-600">الرصيد الافتتاحي:</span>
                     <span className="text-[#2B2B60]">{(activeShift?.openingBalance || 0).toFixed(2)} <RiyalSign /></span>
                   </div>
+                  <p className="text-[11px] leading-relaxed text-amber-800">
+                    الفارق الحالي يقارن الرصيد الفعلي بالرصيد الافتتاحي فقط؛ مبيعات النقد والمصروفات ليست مربوطة بالوردية بعد.
+                  </p>
                 </div>
 
                 <div>

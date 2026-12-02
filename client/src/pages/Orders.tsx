@@ -597,11 +597,11 @@ export default function Orders() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
 
-  const { data: orders, isLoading } = useQuery({
+  const { data: orders, isLoading, isError, refetch } = useQuery({
     queryKey: [api.orders.my.path],
     queryFn: async () => {
-      const res = await fetch(api.orders.my.path);
-      if (!res.ok) throw new Error("Failed to fetch orders");
+      const res = await fetch(api.orders.my.path, { credentials: "include" });
+      if (!res.ok) throw new Error("تعذر تحميل الطلبات");
       return await res.json();
     },
     enabled: !!user,
@@ -667,6 +667,13 @@ export default function Orders() {
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-64 w-full bg-black/[0.03] animate-pulse rounded-[3rem]" />
             ))}
+          </div>
+        ) : isError ? (
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-8 text-center" role="alert">
+            <AlertCircle className="mx-auto mb-3 h-8 w-8 text-red-600" />
+            <h2 className="font-bold text-red-900">تعذر تحميل طلباتك</h2>
+            <p className="mt-2 text-sm text-red-700">لم تُحذف طلباتك. أعد المحاولة بعد قليل.</p>
+            <Button onClick={() => void refetch()} className="mt-5">إعادة المحاولة</Button>
           </div>
         ) : !orders || orders.length === 0 ? (
           <motion.div

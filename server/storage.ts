@@ -94,9 +94,10 @@ export interface IStorage {
   deleteBanner(id: string): Promise<void>;
 
   // Cash Shifts
-  getCashShifts(branchId?: string): Promise<CashShift[]>;
+  getCashShifts(branchId?: string, cashierId?: string): Promise<CashShift[]>;
+  getCashShift(id: string): Promise<CashShift | undefined>;
   createCashShift(shift: InsertCashShift): Promise<CashShift>;
-  updateCashShift(id: string, shift: Partial<InsertCashShift>): Promise<CashShift>;
+  updateCashShift(id: string, shift: Partial<InsertCashShift>, cashierId?: string): Promise<CashShift>;
   getActiveShift(cashierId: string): Promise<CashShift | undefined>;
   
   // Branch Inventory
@@ -1032,10 +1033,17 @@ export class MongoDBStorage implements IStorage {
   }
 
   // Cash Shifts
-  async getCashShifts(branchId?: string): Promise<CashShift[]> {
-    const query = branchId ? { branchId } : {};
+  async getCashShifts(branchId?: string, cashierId?: string): Promise<CashShift[]> {
+    const query: Record<string, string> = {};
+    if (branchId) query.branchId = branchId;
+    if (cashierId) query.cashierId = cashierId;
     const shifts = await CashShiftModel.find(query).sort({ openedAt: -1 }).lean();
     return shifts.map(s => ({ ...s, id: (s as any)._id.toString() } as any));
+  }
+
+  async getCashShift(id: string): Promise<CashShift | undefined> {
+    const shift = await CashShiftModel.findById(id).lean();
+    return shift ? { ...shift, id: (shift as any)._id.toString() } as any : undefined;
   }
 
   async createCashShift(insertShift: InsertCashShift): Promise<CashShift> {
@@ -1043,8 +1051,10 @@ export class MongoDBStorage implements IStorage {
     return { ...shift.toObject(), id: shift._id.toString() };
   }
 
-  async updateCashShift(id: string, update: Partial<InsertCashShift>): Promise<CashShift> {
-    const shift = await CashShiftModel.findByIdAndUpdate(id, update, { new: true }).lean();
+  async updateCashShift(id: string, update: Partial<InsertCashShift>, cashierId?: string): Promise<CashShift> {
+    const filter: Record<string, any> = { _id: id, status: "open" };
+    if (cashierId) filter.cashierId = cashierId;
+    const shift = await CashShiftModel.findOneAndUpdate(filter, update, { new: true }).lean();
     if (!shift) throw new Error("Shift not found");
     const result = { ...shift, id: shift._id.toString() } as any;
 

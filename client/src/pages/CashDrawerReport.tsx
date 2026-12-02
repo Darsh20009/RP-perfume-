@@ -37,11 +37,11 @@ export default function CashDrawerReport() {
   const { user } = useAuth();
   const branchId = user?.branchId || "main";
 
-  const { data: report, isLoading } = useQuery({
+  const { data: report, isLoading, isError, refetch } = useQuery({
     queryKey: [`/api/cash-shifts/branch/${branchId}/report`],
     queryFn: async () => {
-      const response = await fetch(`/api/cash-shifts/branch/${branchId}/report`);
-      if (!response.ok) throw new Error("Failed to fetch report");
+      const response = await fetch(`/api/cash-shifts/branch/${branchId}/report`, { credentials: "include" });
+      if (!response.ok) throw new Error("تعذر تحميل التقرير");
       return response.json();
     },
   });
@@ -70,6 +70,14 @@ export default function CashDrawerReport() {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="h-8 w-8 animate-spin text-[#DFB369]" />
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div className="flex min-h-[400px] flex-col items-center justify-center gap-4 p-6 text-center" role="alert">
+        <p className="font-bold text-red-800">تعذر تحميل تقرير الصندوق</p>
+        <Button onClick={() => void refetch()} variant="outline">إعادة المحاولة</Button>
       </div>
     );
   }

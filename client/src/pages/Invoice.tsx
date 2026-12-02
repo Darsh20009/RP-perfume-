@@ -80,25 +80,25 @@ export default function Invoice() {
   const params = useParams<{ id: string }>();
   const orderId = params?.id;
 
-  const { data: order, isLoading } = useQuery<OrderData>({
+  const { data: order, isLoading, isError } = useQuery<OrderData>({
     queryKey: ["/api/orders", orderId],
     enabled: !!orderId,
   });
 
-  const { data: zatca } = useQuery<ZatcaPayload>({
+  const { data: zatca, isLoading: zatcaLoading, isError: zatcaError } = useQuery<ZatcaPayload>({
     queryKey: ["/api/orders", orderId, "zatca-qr"],
     enabled: !!orderId,
   });
 
   // Auto-print when ?print=1
   useEffect(() => {
-    if (!order || !zatca) return;
+    if (!order || zatcaLoading) return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("print") === "1") {
       const t = setTimeout(() => window.print(), 500);
       return () => clearTimeout(t);
     }
-  }, [order, zatca]);
+  }, [order, zatca, zatcaLoading]);
 
   const totals = useMemo(() => {
     if (!order) return null;
@@ -112,10 +112,18 @@ export default function Invoice() {
     return { subtotal, shipping, discount, vat, total };
   }, [order]);
 
-  if (isLoading || !order) {
+  if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white">
         <Loader2 className="h-8 w-8 animate-spin text-[#DFB369]" />
+      </div>
+    );
+  }
+  if (isError || !order) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-white p-6 text-center" dir="rtl" role="alert">
+        <p className="font-bold text-slate-900">تعذر تحميل الفاتورة أو لا تملك صلاحية عرضها</p>
+        <a href="/orders" className="rounded-lg bg-[#2B2B60] px-5 py-3 text-sm font-bold text-white">العودة إلى طلباتي</a>
       </div>
     );
   }
@@ -258,9 +266,13 @@ export default function Invoice() {
           <div className="text-center border-2 border-[#DFB369]/30 rounded-2xl p-3 bg-[#FAF8F4]">
             {zatca?.qr ? (
               <img src={zatca.qr} alt="ZATCA QR" className="w-full h-auto max-w-[180px] mx-auto" />
-            ) : (
+            ) : zatcaLoading ? (
               <div className="aspect-square bg-gray-100 flex items-center justify-center">
                 <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
+              </div>
+            ) : (
+              <div className="aspect-square bg-gray-100 flex items-center justify-center p-3 text-center text-xs text-gray-600">
+                {zatcaError ? "تعذر تحميل رمز التحقق" : "رمز التحقق غير متاح"}
               </div>
             )}
             <p className="text-[10px] font-black text-[#2B2B60] mt-2 tracking-wider">ZATCA QR</p>
