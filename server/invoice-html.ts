@@ -13,6 +13,7 @@
  */
 import { buildZatcaQrDataUrl } from "./zatca";
 import { storage } from "./storage";
+import { buildInvoiceLineBreakdowns } from "./invoice-pricing";
 
 export interface InvoiceData {
   order: any;
@@ -58,7 +59,7 @@ export async function buildInvoiceHtml({ order, customer }: InvoiceData): Promis
   const sellerName = settings.storeNameAr || "عطور آر اف";
   const sellerNameEn = settings.storeNameEn || "RF Perfume";
   const vatNumber = settings.vatNumber || "";
-  const crNumber = settings.crNumber || "0000203202";
+  const crNumber = settings.crNumber || "";
   const sellerAddress = settings.companyAddress || settings.address || "المملكة العربية السعودية";
   const storeLogo = settings.logo || "";
 
@@ -92,12 +93,14 @@ export async function buildInvoiceHtml({ order, customer }: InvoiceData): Promis
   const deliveryAddress = order.deliveryAddress || "";
   const isPickup = order.shippingMethod === "pickup";
 
-  const itemRows = (order.items || []).map((item: any, idx: number) => {
-    const lineSubtotal = Number(item.price) * Number(item.quantity);
-    const lineVat = lineSubtotal * 0.15;
-    const lineTotal = lineSubtotal + lineVat;
+  const itemRows = buildInvoiceLineBreakdowns(
+    order.items || [],
+    subtotal,
+    discount,
+    order.vatAmount,
+  ).map((item, idx) => {
     const titleParts =
-      esc(item.title || item.name || "") +
+      esc(item.description) +
       (item.color ? ` — ${esc(item.color)}` : "") +
       (item.size ? ` / ${esc(item.size)}` : "");
     return `
@@ -105,10 +108,10 @@ export async function buildInvoiceHtml({ order, customer }: InvoiceData): Promis
         <td class="cell c num">${idx + 1}</td>
         <td class="cell r">${titleParts}</td>
         <td class="cell c">${esc(item.quantity)}</td>
-        <td class="cell l">${fmtSAR(item.price)}</td>
-        <td class="cell l">${fmtSAR(lineSubtotal)}</td>
-        <td class="cell l">${fmtSAR(lineVat)}</td>
-        <td class="cell l strong">${fmtSAR(lineTotal)}</td>
+        <td class="cell l">${fmtSAR(item.unitPrice)}</td>
+        <td class="cell l">${fmtSAR(item.taxableAmount)}</td>
+        <td class="cell l">${fmtSAR(item.taxAmount)}</td>
+        <td class="cell l strong">${fmtSAR(item.total)}</td>
       </tr>
     `;
   }).join("");
@@ -414,10 +417,10 @@ export async function buildInvoiceHtml({ order, customer }: InvoiceData): Promis
     <!-- Totals -->
     <div class="totals-wrap">
       <div class="totals-table">
-        <div class="row"><span class="lbl">المجموع قبل الضريبة</span><span class="val">${fmtSAR(subtotal)} ر.س</span></div>
+        <div class="row"><span class="lbl">قيمة المنتجات قبل الخصم (شاملة الضريبة)</span><span class="val">${fmtSAR(subtotal)} ر.س</span></div>
         ${shipping > 0 ? `<div class="row"><span class="lbl">رسوم الشحن</span><span class="val">${fmtSAR(shipping)} ر.س</span></div>` : ""}
         ${discount > 0 ? `<div class="row discount"><span class="lbl">الخصم</span><span class="val">- ${fmtSAR(discount)} ر.س</span></div>` : ""}
-        <div class="row"><span class="lbl">ضريبة القيمة المضافة (15%)</span><span class="val">${fmtSAR(vatAmount)} ر.س</span></div>
+        <div class="row"><span class="lbl">ضريبة القيمة المضافة المدرجة ضمن الأسعار (15%)</span><span class="val">${fmtSAR(vatAmount)} ر.س</span></div>
         <div class="row grand"><span class="lbl">الإجمالي شامل الضريبة</span><span class="val">${fmtSAR(total)} ر.س</span></div>
       </div>
     </div>

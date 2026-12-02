@@ -19,6 +19,8 @@ import { encryptSecret, PROVIDER_PRESETS, testConnection as testInboxConnection,
 import { paymentGateway } from "./payments";
 import { authorizeOrderPayment, resolveOrderIdentity, resolveOrderSettlement } from "./order-policy";
 import { calculateCouponAdjustment, calculateOrderAmounts, roundMoney } from "./order-pricing";
+import { buildInvoiceLineBreakdowns } from "./invoice-pricing";
+import { canReadInvoice } from "./invoice-access";
 import { fireNotify, fireNotifyAdmins, VAPID_PUBLIC_KEY } from "./notifications";
 import {
   initiateCardPayment, verify3DS, initiateSTPay, verifySTCPay,
@@ -222,26 +224,19 @@ export function computeBundleSavings(
 function round2(n: number) { return Math.round(n * 100) / 100; }
 
 function buildInvoiceItemsFromOrder(order: any) {
-  const sourceItems = Array.isArray(order.items) ? order.items : [];
-  const subtotal = Math.max(0, Number(order.subtotal) || 0);
-  const discount = Math.min(subtotal, Math.max(0, Number(order.discountAmount) || 0));
-  let allocatedDiscount = 0;
-  const invoiceItems = sourceItems.map((item: any, index: number) => {
-    const gross = round2(Math.max(0, Number(item.price) || 0) * Math.max(0, Number(item.quantity) || 0));
-    const allocation = index === sourceItems.length - 1
-      ? round2(discount - allocatedDiscount)
-      : (subtotal > 0 ? round2(discount * gross / subtotal) : 0);
-    allocatedDiscount += allocation;
-    const net = round2(Math.max(0, gross - allocation));
-    return {
-      description: item.title || "",
-      quantity: item.quantity,
-      unitPrice: Number(item.price) || 0,
-      taxRate: 15,
-      taxAmount: round2(net * 15 / 115),
-      total: net,
-    };
-  });
+  const invoiceItems = buildInvoiceLineBreakdowns(
+    Array.isArray(order.items) ? order.items : [],
+    Number(order.subtotal) || 0,
+    Number(order.discountAmount) || 0,
+    Number(order.vatAmount) || 0,
+  ).map(({ description, quantity, unitPrice, taxRate, taxAmount, total }) => ({
+    description,
+    quantity,
+    unitPrice,
+    taxRate,
+    taxAmount,
+    total,
+  }));
   if (Number(order.shippingCost) > 0) {
     invoiceItems.push({
       description: "الشحن",
@@ -251,12 +246,6 @@ function buildInvoiceItemsFromOrder(order: any) {
       taxAmount: 0,
       total: Number(order.shippingCost),
     });
-  }
-  const targetTax = Math.max(0, Number(order.vatAmount) || 0);
-  const currentTax = round2(invoiceItems.reduce((sum: number, item: any) => sum + item.taxAmount, 0));
-  const lastProduct = [...invoiceItems].reverse().find((item: any) => item.description !== "الشحن");
-  if (lastProduct) {
-    lastProduct.taxAmount = round2(Math.max(0, lastProduct.taxAmount + targetTax - currentTax));
   }
   return invoiceItems;
 }
@@ -3822,9 +3811,12 @@ ${allUrls.map(u => `  <url>
   });
 
   app.get("/api/invoices/:id", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
     try {
       const invoice = await storage.getInvoice(req.params.id);
       if (!invoice) return res.status(404).send("Invoice not found");
+      const viewer = req.user as any;
+      if (!canReadInvoice(invoice, viewer)) return res.status(404).send("Invoice not found");
       res.json(invoice);
     } catch (err: any) {
       console.error("[API] invoices.get error:", err?.message);

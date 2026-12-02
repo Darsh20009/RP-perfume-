@@ -17,6 +17,7 @@ interface ZatcaPayload {
 }
 
 interface OrderItem {
+  title?: string;
   productName?: string;
   name?: string;
   productImage?: string;
@@ -37,6 +38,7 @@ interface OrderData {
   subtotal?: number;
   shippingCost?: number;
   discount?: number;
+  discountAmount?: number;
   vatAmount?: number;
   total: number;
   paymentMethod?: string;
@@ -102,7 +104,7 @@ export default function Invoice() {
     if (!order) return null;
     const subtotal = Number(order.subtotal) || (order.items || []).reduce((s, i) => s + ((i.total ?? i.price * i.quantity) || 0), 0);
     const shipping = Number(order.shippingCost) || 0;
-    const discount = Number(order.discount) || 0;
+    const discount = Number(order.discountAmount ?? order.discount) || 0;
     const vat = Number(order.vatAmount) || 0;
     // Always trust the server-stored total (matches the ZATCA QR exactly).
     // Only fall back to a computed sum if order.total is missing/undefined.
@@ -285,7 +287,7 @@ export default function Invoice() {
                   <tr key={idx} className={idx % 2 === 0 ? "bg-white" : "bg-[#FAF8F4]/50"}>
                     <td className="p-3 font-mono font-black text-gray-700 text-xs">{String(idx + 1).padStart(2, "0")}</td>
                     <td className="p-3">
-                      <p className="font-bold">{item.productName || item.name}</p>
+                      <p className="font-bold">{item.title || item.productName || item.name || "منتج"}</p>
                       {item.size && <p className="text-[11px] text-gray-700 font-bold mt-0.5">حجم: {item.size}</p>}
                       {item.variantSku && <p className="text-[10px] text-gray-700 font-mono mt-0.5" dir="ltr">SKU: {item.variantSku}</p>}
                     </td>
@@ -315,7 +317,7 @@ export default function Invoice() {
 
             <div className="bg-[#FAF8F4] rounded-2xl p-5 space-y-2 border border-[#DFB369]/30">
               <div className="flex justify-between text-sm">
-                <span className="font-bold text-gray-800">المجموع الفرعي</span>
+                  <span className="font-bold text-gray-800">قيمة المنتجات</span>
                 <span className="font-mono font-bold">{formatMoney(totals.subtotal)} <RiyalSign /></span>
               </div>
               {totals.shipping > 0 && (
