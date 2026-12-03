@@ -1,6 +1,7 @@
 import { useAuth } from "@/hooks/use-auth";
 import { AppleMapEmbed } from "@/components/AppleMapEmbed";
 import { useProducts, useAdminProducts, useCreateProduct } from "@/hooks/use-products";
+import StaffManagementPage from "@/pages/AdminStaff";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -5881,7 +5882,7 @@ export default function Admin() {
                 {activeTab === "categories" && <CategoriesTable />}
                 {activeTab === "inventory"  && <AdminBranchInventory />}
                 {activeTab === "orders"    && <OrdersManagement />}
-                {activeTab === "staff"     && <AdminStaff />}
+                {activeTab === "staff"     && <StaffManagementPage />}
                 {activeTab === "branches"  && <AdminBranches />}
                 {activeTab === "shipping"  && <ShippingCompaniesPanel />}
                 {activeTab === "shifts"    && <ShiftsManagement />}
