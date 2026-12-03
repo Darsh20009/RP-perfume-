@@ -4,6 +4,7 @@ import { setupAuth } from "./auth";
 import { sanitizeUserForClient } from "./auth-sanitize";
 import { hashPassword } from "./password";
 import { matchesPasswordRecoveryIdentity } from "./password-recovery-policy";
+import { isStaffAccountRole, STAFF_ACCOUNT_ROLES } from "./staff-account-policy";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -2506,6 +2507,12 @@ ${allUrls.map(u => `  <url>
   // Staff Management
   app.get("/api/admin/users", checkPermission("staff.manage"), async (_req, res) => {
     try {
+      // Staff accounts are always usable; normalize legacy records created
+      // before immediate employee activation was enforced.
+      await UserModel.updateMany(
+        { role: { $in: STAFF_ACCOUNT_ROLES }, isActive: { $ne: true } },
+        { $set: { isActive: true } },
+      );
       const users = await storage.getUsers();
       res.json(users.map(sanitizeUserForClient));
     } catch (err: any) {
@@ -2540,7 +2547,7 @@ ${allUrls.map(u => `  <url>
       if (!staffRoles.includes(role)) return res.status(400).send("الدور الوظيفي غير صالح");
 
       const hashedPassword = await hashPassword(password);
-      const isActive = userData.isActive !== false;
+      const isActive = true;
 
       const existingRecord = await UserModel.findOne({
         $or: [
@@ -2688,6 +2695,10 @@ ${allUrls.map(u => `  <url>
   app.patch("/api/admin/users/:id", checkPermission("staff.manage"), async (req, res) => {
     try {
       const update = { ...req.body };
+      const existingUser = await UserModel.findById(req.params.id).select("role").lean();
+      if (!existingUser) return res.status(404).json({ message: "المستخدم غير موجود" });
+      const nextRole = update.role || existingUser.role;
+      if (isStaffAccountRole(nextRole)) update.isActive = true;
       if (typeof update.password === "string") {
         if (!update.password) {
           delete update.password;

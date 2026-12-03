@@ -1,2 +1,3 @@
-- [Admin password recovery](admin-password-recovery.md) — The user confirmed updating the Replit secret and restarting restores access without exposing the password.
+- [Admin password recovery](admin-password-recovery.md) — Rotate the Replit secret to reset; an unchanged secret must not overwrite a changed admin password at every restart.
+- [Staff account access](staff-account-policy.md) — Staff accounts activate immediately with a chosen password and must not be marked disabled.
 - [Tax, loyalty, and sale pricing](store-pricing-policy.md) — Product prices include 15% VAT; 100 points = 1 SAR; active salePrice is shared across variants when lower.

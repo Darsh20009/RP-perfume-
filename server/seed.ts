@@ -1,15 +1,7 @@
 import { storage } from "./storage";
-import { scrypt, randomBytes } from "crypto";
-import { promisify } from "util";
 import { CategoryModel, UserModel, BranchModel } from "./models";
-
-const scryptAsync = promisify(scrypt);
-
-async function hashPassword(password: string) {
-  const salt = randomBytes(16).toString("hex");
-  const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-  return `${buffer.toString("hex")}.${salt}`;
-}
+import { hashPassword } from "./password";
+import { shouldResetAdminPassword } from "./admin-bootstrap-policy";
 
 export async function seed() {
   const adminPhone = "567891011";
@@ -17,18 +9,28 @@ export async function seed() {
   if (!adminInitialPassword || adminInitialPassword.length < 12) {
     console.warn("[Seed] Admin bootstrap skipped; set ADMIN_INITIAL_PASSWORD to at least 12 characters.");
   } else {
-    const password = await hashPassword(adminInitialPassword);
-    const existingAdmin = await UserModel.findOne({ phone: adminPhone });
+    const existingAdmin = await UserModel.findOne({ phone: adminPhone })
+      .select("+adminBootstrapPasswordHash");
     if (existingAdmin) {
-      existingAdmin.password = password;
+      const shouldResetPassword = await shouldResetAdminPassword(
+        adminInitialPassword,
+        (existingAdmin as any).adminBootstrapPasswordHash,
+      );
+      if (shouldResetPassword) {
+        const password = await hashPassword(adminInitialPassword);
+        existingAdmin.password = password;
+        (existingAdmin as any).adminBootstrapPasswordHash = password;
+      }
       existingAdmin.role = "admin";
       existingAdmin.isActive = true;
       existingAdmin.mustChangePassword = false;
       await existingAdmin.save();
     } else {
+      const password = await hashPassword(adminInitialPassword);
       await storage.createUser({
         phone: adminPhone,
         password,
+        adminBootstrapPasswordHash: password,
         role: "admin",
         name: "عطور آر اف",
         username: adminPhone,
@@ -49,7 +51,7 @@ export async function seed() {
         loyaltyTier: "bronze",
         totalSpent: 0,
         phoneDiscountEligible: false
-      });
+      } as any);
     }
     console.log("[Seed] Admin account initialized from ADMIN_INITIAL_PASSWORD.");
   }

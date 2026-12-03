@@ -3,12 +3,11 @@ import { User, InsertUser, Branch, employeePermissions } from "@shared/schema";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
-import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import {
   Loader2, UserPlus, Shield, Building, Trash2, Edit2, Search,
-  Users, CheckCircle2, XCircle, ShieldCheck, Phone, Mail,
+  Users, CheckCircle2, ShieldCheck, Phone, Mail,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
 import {
@@ -87,7 +86,6 @@ const emptyStaff: InsertUser = {
   permissions: [],
   branchId: "",
   loginType: "dashboard",
-  isActive: true,
   mustChangePassword: false,
   loyaltyPoints: 0,
   loyaltyTier: "bronze",
@@ -178,7 +176,6 @@ export default function AdminStaff() {
       permissions: u.permissions || [],
       branchId: u.branchId || "",
       loginType: (u as any).loginType || "dashboard",
-      isActive: u.isActive ?? true,
     });
     setEditingUser(u);
   };
@@ -201,7 +198,7 @@ export default function AdminStaff() {
   const stats = useMemo(() => {
     return {
       total: staff.length,
-      active: staff.filter(u => u.isActive).length,
+      active: staff.length,
       admins: staff.filter(u => ["admin", "assistant_manager"].includes(u.role)).length,
       cashiers: staff.filter(u => u.role === "cashier").length,
     };
@@ -343,16 +340,6 @@ export default function AdminStaff() {
           </FormItem>
         )} />
 
-        <FormField control={form.control} name="isActive" render={({ field }) => (
-          <FormItem className="flex flex-row items-center justify-between bg-[#FAF8F4] rounded-xl p-4">
-            <div className="text-right">
-              <FormLabel className="font-black">حساب نشط</FormLabel>
-              <p className="text-[11px] text-gray-700 font-bold">يستطيع الموظف تسجيل الدخول</p>
-            </div>
-            <FormControl><Switch checked={field.value ?? true} onCheckedChange={field.onChange} /></FormControl>
-          </FormItem>
-        )} />
-
         <div className="space-y-3">
           <FormLabel className="text-right block font-black">الصلاحيات الدقيقة</FormLabel>
           <div className="grid grid-cols-2 gap-3 border border-[#DFB369]/30 p-4 rounded-xl bg-[#FAF8F4]">
@@ -480,7 +467,7 @@ export default function AdminStaff() {
           {filtered.map((u) => (
             <Card
               key={u.id}
-              className={`p-5 border ${u.isActive ? "border-[#DFB369]/20" : "border-red-200 bg-red-50/30"} hover:border-[#DFB369] transition-all hover:shadow-lg`}
+              className="p-5 border border-[#DFB369]/20 hover:border-[#DFB369] transition-all hover:shadow-lg"
               data-testid={`card-staff-${u.id}`}
             >
               <div className="flex items-start gap-4">
@@ -495,11 +482,7 @@ export default function AdminStaff() {
                   }`}>
                     {(u.name || u.phone || "م").charAt(0).toUpperCase()}
                   </div>
-                  {u.isActive ? (
-                    <div className="absolute -bottom-1 -left-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-white" />
-                  ) : (
-                    <div className="absolute -bottom-1 -left-1 w-5 h-5 rounded-full bg-red-500 border-2 border-white" />
-                  )}
+                  <div className="absolute -bottom-1 -left-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-white" />
                 </div>
 
                 {/* Info */}
@@ -540,17 +523,6 @@ export default function AdminStaff() {
 
                   {/* Actions */}
                   <div className="flex items-center gap-2 pt-3 border-t border-gray-100 mt-3">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => updateMutation.mutate({ id: u.id, data: { isActive: !u.isActive } })}
-                      disabled={updateMutation.isPending}
-                      className="flex-1 font-bold"
-                      data-testid={`button-toggle-staff-${u.id}`}
-                    >
-                      {u.isActive ? <XCircle className="h-3.5 w-3.5 ml-1" /> : <CheckCircle2 className="h-3.5 w-3.5 ml-1" />}
-                      {u.isActive ? "تعطيل" : "تفعيل"}
-                    </Button>
                     <Button
                       variant="outline"
                       size="sm"

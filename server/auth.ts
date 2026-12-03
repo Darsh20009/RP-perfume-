@@ -12,6 +12,7 @@ import { sendWelcomeEmail } from "./email";
 import { sanitizeUserForClient, saveSessionBeforeResponse } from "./auth-sanitize";
 import rateLimit from "express-rate-limit";
 import { hashPassword, isPasswordHash, verifyPassword } from "./password";
+import { isStaffAccountRole, shouldStaffAccountBeActive } from "./staff-account-policy";
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -144,7 +145,12 @@ export function setupAuth(app: Express) {
 
         const user = userResult ? { ...userResult, id: (userResult as any)._id.toString() } : null;
 
-        if (user && (user as any).isActive === false) {
+        if (user && isStaffAccountRole((user as any).role) && (user as any).isActive === false) {
+          await UserModel.updateOne({ _id: (user as any)._id }, { $set: { isActive: true } });
+          (user as any).isActive = true;
+        }
+
+        if (user && !shouldStaffAccountBeActive((user as any).role, (user as any).isActive)) {
           return done(null, false, { message: "هذا الحساب معطل حالياً" });
         }
 
@@ -309,7 +315,12 @@ export function setupAuth(app: Express) {
         __v: (userResult as any).__v
       } : null;
 
-      if (user && (user as any).isActive === false) {
+      if (user && isStaffAccountRole((user as any).role) && (user as any).isActive === false) {
+        await UserModel.updateOne({ _id: (user as any)._id }, { $set: { isActive: true } });
+        (user as any).isActive = true;
+      }
+
+      if (user && !shouldStaffAccountBeActive((user as any).role, (user as any).isActive)) {
         return res.status(403).send("هذا الحساب معطل حالياً");
       }
 

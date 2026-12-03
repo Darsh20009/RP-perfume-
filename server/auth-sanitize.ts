@@ -10,6 +10,7 @@ export function sanitizeUserForClient(input: any) {
     passwordResetAttempts,
     activationToken,
     activationExpires,
+    adminBootstrapPasswordHash,
     googleId,
     appleId,
     ...safeUser

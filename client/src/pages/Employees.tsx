@@ -7,7 +7,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import {
   Loader2, UserPlus, Shield, Edit2, Trash2, Search,
-  Phone, Mail, Building, Users, CheckCircle2, XCircle,
+  Phone, Mail, Building, Users, CheckCircle2,
   Wallet, Plus
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription } from "@/components/ui/dialog";
@@ -17,7 +17,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { useState, useMemo } from "react";
 import { RiyalSign } from "@/components/RiyalSign";
 
@@ -80,7 +79,7 @@ export default function Employees() {
   const [depositOpen, setDepositOpen] = useState<string | null>(null);
 
   const [form, setForm] = useState({
-    name: "", phone: "", email: "", password: "", role: "employee", isActive: true
+    name: "", phone: "", email: "", password: "", role: "employee"
   });
   const [depositData, setDepositData] = useState({ amount: "", description: "" });
 
@@ -106,11 +105,7 @@ export default function Employees() {
     return list;
   }, [employees, search, roleFilter]);
 
-  const stats = useMemo(() => ({
-    total: employees.length,
-    active: employees.filter((u: any) => u.isActive).length,
-    inactive: employees.filter((u: any) => !u.isActive).length,
-  }), [employees]);
+  const stats = useMemo(() => ({ total: employees.length }), [employees]);
 
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
@@ -121,7 +116,7 @@ export default function Employees() {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       toast({ title: "تم تفعيل حساب الموظف", description: data?.message || "يمكنه تسجيل الدخول باستخدام كلمة المرور المحددة." });
       setCreateOpen(false);
-      setForm({ name: "", phone: "", email: "", password: "", role: "employee", isActive: true });
+      setForm({ name: "", phone: "", email: "", password: "", role: "employee" });
     },
     onError: (err: any) => toast({ title: "خطأ", description: err?.message || "حدث خطأ", variant: "destructive" }),
   });
@@ -232,21 +227,11 @@ export default function Employees() {
           </SelectContent>
         </Select>
       </div>
-      <div className="flex items-center justify-between bg-[#FAF8F4] rounded-xl p-4 border border-[#DFB369]/15">
-        <div className="text-right">
-          <p className="font-black text-sm">حساب نشط</p>
-          <p className="text-xs text-gray-500 font-bold">يستطيع الموظف تسجيل الدخول</p>
-        </div>
-        <Switch
-          checked={form.isActive}
-          onCheckedChange={(v) => setForm({ ...form, isActive: v })}
-        />
-      </div>
       <Button
         className="w-full h-11 bg-[#DFB369] hover:bg-[#c89853] text-[#0F0F0F] font-black"
         onClick={() => {
           if (isEdit && emp) {
-            const payload: any = { name: form.name, email: form.email, role: form.role, isActive: form.isActive };
+            const payload: any = { name: form.name, email: form.email, role: form.role };
             if (form.password) payload.password = form.password;
             updateMutation.mutate({ id: emp.id, data: payload });
           } else {
@@ -275,7 +260,7 @@ export default function Employees() {
           <h1 className="text-3xl md:text-4xl font-black tracking-tight text-[#2B2B60]">إدارة الموظفين</h1>
           <p className="text-sm text-gray-600 font-bold mt-1">إضافة الموظف مع تفعيل فوري وتحديد كلمة مروره</p>
         </div>
-        <Dialog open={createOpen} onOpenChange={(v) => { setCreateOpen(v); if (!v) setForm({ name: "", phone: "", email: "", password: "", role: "employee", isActive: true }); }}>
+        <Dialog open={createOpen} onOpenChange={(v) => { setCreateOpen(v); if (!v) setForm({ name: "", phone: "", email: "", password: "", role: "employee" }); }}>
           <DialogTrigger asChild>
             <Button
               className="gap-2 bg-[#DFB369] hover:bg-[#c89853] text-[#0F0F0F] font-black h-12 px-6 shadow-lg shadow-[#DFB369]/30"
@@ -312,16 +297,7 @@ export default function Employees() {
               <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">حسابات نشطة</span>
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
             </div>
-            <p className="text-3xl font-black text-emerald-600">{stats.active}</p>
-          </CardContent>
-        </Card>
-        <Card className="border border-red-100 bg-gradient-to-br from-white to-red-50">
-          <CardContent className="p-5">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">حسابات موقوفة</span>
-              <XCircle className="h-4 w-4 text-red-500" />
-            </div>
-            <p className="text-3xl font-black text-red-500">{stats.inactive}</p>
+            <p className="text-3xl font-black text-emerald-600">{stats.total}</p>
           </CardContent>
         </Card>
       </div>
@@ -373,9 +349,7 @@ export default function Employees() {
           {filtered.map((emp: any) => (
             <Card
               key={emp.id}
-              className={`border hover:border-[#DFB369] hover:shadow-lg transition-all ${
-                emp.isActive ? "border-[#DFB369]/20" : "border-red-200 bg-red-50/30"
-              }`}
+              className="border border-[#DFB369]/20 hover:border-[#DFB369] hover:shadow-lg transition-all"
               data-testid={`card-employee-${emp.id}`}
             >
               <CardContent className="p-5">
@@ -387,7 +361,7 @@ export default function Employees() {
                     }`}>
                       {(emp.name || emp.phone || "م").charAt(0).toUpperCase()}
                     </div>
-                    <div className={`absolute -bottom-1 -left-1 w-4 h-4 rounded-full border-2 border-white ${emp.isActive ? "bg-emerald-500" : "bg-red-500"}`} />
+                    <div className="absolute -bottom-1 -left-1 w-4 h-4 rounded-full border-2 border-white bg-emerald-500" />
                   </div>
 
                   {/* Info */}
@@ -489,7 +463,7 @@ export default function Employees() {
                       {/* Edit */}
                       <Dialog open={editingEmployee?.id === emp.id} onOpenChange={(v) => {
                         if (v) {
-                          setForm({ name: emp.name || "", phone: emp.phone || "", email: emp.email || "", password: "", role: emp.role || "employee", isActive: emp.isActive ?? true });
+                          setForm({ name: emp.name || "", phone: emp.phone || "", email: emp.email || "", password: "", role: emp.role || "employee" });
                           setEditingEmployee(emp);
                         } else {
                           setEditingEmployee(null);

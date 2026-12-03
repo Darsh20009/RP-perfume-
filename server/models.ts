@@ -47,6 +47,11 @@ const userSchema = new Schema<User>(
   },
   { timestamps: true }
 );
+userSchema.add({
+  // Hash of the bootstrap secret, separate from the admin's changeable login
+  // password. It is hidden by default and used only to detect secret rotation.
+  adminBootstrapPasswordHash: { type: String, select: false },
+} as any);
 
 const cashShiftSchema = new Schema<CashShift>(
   {

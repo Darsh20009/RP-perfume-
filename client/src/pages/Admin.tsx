@@ -3680,29 +3680,6 @@ const EmployeesManagement = () => {
     }
   });
 
-  const resendActivationMutation = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await apiRequest("POST", `/api/admin/users/${id}/resend-activation`, {});
-      return res.json();
-    },
-    onSuccess: () => {
-      toast({ title: "📧 تم إرسال رابط التفعيل من جديد إلى بريد الموظف" });
-    },
-    onError: (err: any) => {
-      toast({ title: "تعذّر إرسال الرابط", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const toggleActiveMutation = useMutation({
-    mutationFn: async ({ id, isActive }: { id: string, isActive: boolean }) => {
-      await apiRequest("PATCH", `/api/admin/users/${id}`, { isActive });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "تم تحديث حالة الموظف" });
-    }
-  });
-
   const resetPasswordMutation = useMutation({
     mutationFn: async ({ id, password }: any) => {
       await apiRequest("PATCH", `/api/admin/users/${id}/reset-password`, { password });
@@ -3870,9 +3847,7 @@ const EmployeesManagement = () => {
                   <CardTitle className="text-lg font-black">{emp.name}</CardTitle>
                   <p className="text-xs text-muted-foreground font-bold">{emp.role.toUpperCase()}</p>
                 </div>
-                <Badge variant={emp.isActive ? "default" : "destructive"}>
-                  {emp.isActive ? "نشط" : "معطل"}
-                </Badge>
+                <Badge variant="default">نشط</Badge>
               </div>
             </CardHeader>
             <CardContent className="pt-6 space-y-4">
@@ -3904,16 +3879,7 @@ const EmployeesManagement = () => {
                   </div>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-2 pt-4 border-t border-black/5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="text-[10px] font-black h-8"
-                  onClick={() => toggleActiveMutation.mutate({ id: emp.id, isActive: !emp.isActive })}
-                  data-testid={`button-toggle-${emp.id}`}
-                >
-                  {emp.isActive ? "تعطيل" : "تفعيل"}
-                </Button>
+              <div className="grid grid-cols-1 gap-2 pt-4 border-t border-black/5">
                 <Button
                   variant="outline"
                   size="sm"
@@ -3922,17 +3888,6 @@ const EmployeesManagement = () => {
                   data-testid={`button-reset-password-${emp.id}`}
                 >
                   كلمة المرور
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="text-[10px] font-black h-8"
-                  disabled={!emp.email || resendActivationMutation.isPending}
-                  onClick={() => resendActivationMutation.mutate(emp.id)}
-                  title={emp.email ? "إرسال رابط تعيين كلمة المرور إلى بريد الموظف" : "لا يوجد بريد للموظف"}
-                  data-testid={`button-resend-activation-${emp.id}`}
-                >
-                  {resendActivationMutation.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "إرسال رابط"}
                 </Button>
               </div>
             </CardContent>
@@ -4271,7 +4226,6 @@ const AdminStaff = () => {
       permissions: [],
       branchId: "",
       loginType: "dashboard",
-      isActive: true,
     },
   });
 
@@ -4583,10 +4537,10 @@ const AdminStaff = () => {
 
                     <div className="flex items-center justify-between pt-1">
                       <div className="flex items-center gap-2">
-                        <div className={`p-2 rounded-xl ${member.isActive !== false ? 'bg-emerald-50' : 'bg-red-50'}`}>
-                          <CheckCircle2 className={`w-4 h-4 ${member.isActive !== false ? 'text-emerald-500' : 'text-red-400'}`} />
+                        <div className="p-2 rounded-xl bg-emerald-50">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                         </div>
-                        <span className="text-xs font-black text-slate-400">{member.isActive !== false ? 'حساب نشط' : 'موقوف'}</span>
+                        <span className="text-xs font-black text-slate-400">حساب نشط</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <div className="p-2 bg-slate-50 rounded-xl">
