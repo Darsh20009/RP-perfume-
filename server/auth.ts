@@ -1,8 +1,6 @@
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
 import express, { type Express } from "express";
-import session from "express-session";
-import MongoStore from "connect-mongo";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { storage } from "./storage";
@@ -67,61 +65,36 @@ async function verifyAndUpgradeUserPassword(user: any, candidate: unknown): Prom
 }
 
 export function setupAuth(app: Express) {
-  let sessionSecret = process.env.SESSION_SECRET;
-  if (!sessionSecret || sessionSecret.length < 32) {
-    if (process.env.NODE_ENV === "production") {
-      console.error("[FATAL] SESSION_SECRET env var must be set and at least 32 characters in production");
-      process.exit(1);
-    }
-    sessionSecret = randomBytes(32).toString("hex");
-    console.warn("[AUTH] SESSION_SECRET not set — using a random secret (sessions will reset on restart)");
-  }
-
-  const mongoUri = process.env.MONGODB_URI;
-  const sessionStore = mongoUri
-    ? MongoStore.create({
-        mongoUrl: mongoUri,
-        collectionName: "sessions",
-        ttl: 30 * 24 * 60 * 60,
-        autoRemove: "native",
-        touchAfter: 60,
-        stringify: false,
-      })
-    : undefined;
-  sessionStore?.on("error", (error) => {
-    console.error("[AUTH] Session store error:", error?.message || "unknown error");
-  });
-
-  // Production is served over HTTPS. The Replit development preview can be
-  // proxied to the browser as plain HTTP (127.0.0.1), so forcing a Secure
-  // cookie there prevents the browser from storing the session at all.
   const isProd = process.env.NODE_ENV === "production";
-  const useSecureCookie = isProd;
-
-  const sessionSettings: session.SessionOptions = {
-    name: "rf.sid",
-    secret: sessionSecret,
-    resave: false,
-    saveUninitialized: false,
-    rolling: true, // refresh expiry on every request — keeps active users signed in
-    cookie: {
-      maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-      httpOnly: true,
-      sameSite: useSecureCookie ? "none" : "lax",
-      secure: useSecureCookie,
-      path: "/",
-    },
-    store: sessionStore,
-  };
-
-  // Trust the proxy in production so secure cookies flow through HTTPS proxies.
-  if (useSecureCookie) {
-    app.set("trust proxy", 1);
-  }
-
-  app.use(session(sessionSettings));
   app.use(passport.initialize());
-  app.use(passport.session());
+  app.use((req, res, next) => {
+    const cookies = (req.headers.cookie || "")
+      .split(";")
+      .map((cookie) => cookie.trim().split("=", 1)[0]);
+
+    if (cookies.includes("rf.sid")) {
+      res.clearCookie("rf.sid", {
+        path: "/",
+        httpOnly: true,
+        sameSite: isProd ? "none" : "lax",
+        secure: isProd,
+      });
+    }
+    if (cookies.includes("sidebar_state")) {
+      res.clearCookie("sidebar_state", { path: "/" });
+    }
+
+    if (req.path.startsWith("/api/auth/")) {
+      if (req.path === "/api/auth/google/init" || req.path === "/api/auth/apple/init") {
+        return res.json({ enabled: false });
+      }
+      return res.status(403).json({
+        message: "تم إيقاف تسجيل الدخول وحسابات المستخدمين في وضع منع الكوكيز.",
+      });
+    }
+
+    next();
+  });
 
   passport.use(
     new LocalStrategy({ usernameField: 'username', passwordField: 'password', passReqToCallback: false }, async (username, password, done) => {
