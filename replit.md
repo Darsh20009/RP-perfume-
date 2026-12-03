@@ -4,6 +4,17 @@ An Arabic luxury perfume e-commerce platform offering a seamless shopping experi
 
 ## Run & Operate
 
+For a fresh Replit import, add `MONGODB_URI` and `SESSION_SECRET` in
+Tools > Secrets before starting the existing **Start application** workflow.
+The workflow runs `npm run dev` and serves the app on port 5000. Use a
+development MongoDB database: startup seeds defaults and can update existing
+store records. Set `ADMIN_INITIAL_PASSWORD` (at least 12 characters) to create
+the initial admin; rotating this secret can reset an existing seeded admin.
+Other provider credentials below are needed only for their corresponding features.
+
+The `sucrase` dependency override selects its compatible patched release,
+avoiding an older `cross-spawn` dependency blocked during installation.
+
 ```bash
 npm run dev       # Development (port 5000)
 npm run build     # Production build
