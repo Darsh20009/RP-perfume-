@@ -65,9 +65,13 @@ export default function ForgotPassword() {
         if (!code || code.length < 6) { toast({ title: "أدخل الرمز كاملاً", variant: "destructive" }); setLoading(false); return; }
         body.code = code;
       } else {
-        if (!name && !orderNumber) { toast({ title: "أدخل الاسم أو رقم طلب سابق", variant: "destructive" }); setLoading(false); return; }
-        if (name) body.name = name;
-        if (orderNumber) body.orderNumber = orderNumber;
+        if (!name.trim() || !orderNumber.trim()) {
+          toast({ title: "أدخل الاسم ورقم طلب سابق معًا", variant: "destructive" });
+          setLoading(false);
+          return;
+        }
+        body.name = name.trim();
+        body.orderNumber = orderNumber.trim();
       }
       const r = await fetch("/api/auth/forgot/verify", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -84,7 +88,10 @@ export default function ForgotPassword() {
   // Step 3 — set new password
   const submitReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pwd.length < 6) { toast({ title: "كلمة مرور قصيرة", description: "٦ أحرف على الأقل", variant: "destructive" }); return; }
+    if (pwd.length < 6 || pwd.length > 128) {
+      toast({ title: "كلمة مرور غير صالحة", description: "يجب أن تكون بين 6 و128 حرفاً", variant: "destructive" });
+      return;
+    }
     if (pwd !== pwd2) { toast({ title: "غير متطابقتين", variant: "destructive" }); return; }
     setLoading(true);
     try {
@@ -163,7 +170,7 @@ export default function ForgotPassword() {
               </Button>
               {allowVerify && (
                 <button type="button" onClick={() => setStep("verify")} className="w-full text-[10px] font-bold uppercase tracking-widest text-black/40 hover:text-black" data-testid="button-use-identity">
-                  ما وصلني الرمز؟ تحقق بالاسم أو رقم طلب
+                  ما وصلني الرمز؟ تحقق بالاسم ورقم طلب سابق
                 </button>
               )}
             </form>
@@ -173,7 +180,7 @@ export default function ForgotPassword() {
           {step === "verify" && (
             <form onSubmit={(e) => submitVerify(e, "identity")} className="space-y-6">
               <p className="text-[11px] text-black/60 text-right leading-relaxed">
-                أدخل أحد التاليين على الأقل لإثبات هويتك:
+                أدخل الاسم الكامل ورقم طلب سابق معًا لإثبات هويتك:
               </p>
               <div className="text-right space-y-2">
                 <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">اسمك الكامل المسجل</label>
@@ -181,11 +188,11 @@ export default function ForgotPassword() {
                   className="h-12 bg-white border-black/10 rounded-none" data-testid="input-name" />
               </div>
               <div className="text-right space-y-2">
-                <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">أو رقم طلب سابق</label>
+                <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">رقم طلب سابق</label>
                 <Input value={orderNumber} onChange={e => setOrderNumber(e.target.value)} placeholder="رقم طلبك السابق"
                   className="h-12 bg-white border-black/10 rounded-none" data-testid="input-order-number" />
               </div>
-              <Button type="submit" disabled={loading} className="w-full h-16 font-bold uppercase tracking-[0.3em] text-xs rounded-none bg-black text-white border-none" data-testid="button-verify-identity">
+              <Button type="submit" disabled={loading || !name.trim() || !orderNumber.trim()} className="w-full h-16 font-bold uppercase tracking-[0.3em] text-xs rounded-none bg-black text-white border-none" data-testid="button-verify-identity">
                 {loading ? <Loader2 className="animate-spin" /> : <span className="flex items-center gap-2"><KeyRound className="h-4 w-4" /> تأكيد الهوية</span>}
               </Button>
             </form>
@@ -197,7 +204,7 @@ export default function ForgotPassword() {
               <div className="text-right space-y-2">
                 <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-black/40">كلمة المرور الجديدة</label>
                 <div className="relative">
-                  <Input type={show ? "text" : "password"} value={pwd} onChange={e => setPwd(e.target.value)} placeholder="••••••••"
+                  <Input type={show ? "text" : "password"} value={pwd} onChange={e => setPwd(e.target.value.slice(0, 128))} maxLength={128} placeholder="••••••••"
                     className="h-12 bg-white border-black/10 rounded-none pr-12" data-testid="input-password" />
                   <Button type="button" variant="ghost" size="icon" onClick={() => setShow(!show)}
                     className="absolute left-2 top-1/2 -translate-y-1/2 h-8 w-8 no-default-hover-elevate" data-testid="button-toggle-password">

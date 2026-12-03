@@ -15,12 +15,12 @@ import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useLocation, Link, Redirect } from "wouter";
 import { Loader2, Eye, EyeOff } from "lucide-react";
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { useTheme } from "@/components/theme-provider";
 
 const loginSchema = z.object({
   phone: z.string().min(9, "رقم الهاتف يجب أن يتكون من 9 أرقام").regex(/^5/, "رقم الهاتف يجب أن يبدأ بـ 5"),
-  password: z.string().optional(),
+  password: z.string().min(6, "كلمة المرور يجب أن تكون 6 أحرف على الأقل").max(128, "كلمة المرور طويلة جدًا"),
 });
 
 const dashboardRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
@@ -39,7 +39,6 @@ export default function Login() {
   const { login, isLoggingIn, user } = useAuth();
   const [, setLocation] = useLocation();
   const [showPassword, setShowPassword] = useState(false);
-  const [isStaff, setIsStaff] = useState(false);
   const { theme } = useTheme();
   const { googleEnabled, appleEnabled, anyEnabled } = useAuthProviders();
 
@@ -73,11 +72,9 @@ export default function Login() {
   });
 
   const onSubmit = (data: z.infer<typeof loginSchema>) => {
-    const password = isStaff ? (data.password || "") : data.phone;
-    
     login({ 
       username: data.phone, 
-      password: password
+      password: data.password
     }, {
       onSuccess: (userData: any) => {
         if (userData?.mustChangePassword) {
@@ -90,37 +87,6 @@ export default function Login() {
       },
     });
   };
-
-  const phoneValue = form.watch("phone");
-  const lastCheckedPhoneRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    const val = phoneValue.replace(/\D/g, "");
-    
-    const checkIsStaff = async (phoneNum: string) => {
-      try {
-        const response = await fetch(`/api/auth/check-role/${phoneNum}`);
-        if (response.ok) {
-          const data = await response.json();
-          setIsStaff(!!data?.isStaff);
-        } else {
-          setIsStaff(false);
-        }
-      } catch (error) {
-        setIsStaff(false);
-      }
-    };
-
-    if (val.length === 9 && val.startsWith("5")) {
-      checkIsStaff(val);
-    } else if (val.length === 10 && val.startsWith("05")) {
-      checkIsStaff(val.substring(1));
-    } else if (val.length === 12 && val.startsWith("966")) {
-      checkIsStaff(val.substring(3));
-    } else {
-      setIsStaff(false);
-    }
-  }, [phoneValue]);
 
   // Redirect AFTER all hooks have been declared. Doing this in a useEffect
   // (rather than an early `return <Redirect/>`) keeps the hook count stable
@@ -168,7 +134,7 @@ export default function Login() {
               <p className="text-slate-700 text-xs mt-2">أدخل رقم جوالك وكلمة المرور للدخول إلى لوحة الفرع</p>
             </div>
           ) : (
-            <p className="text-slate-800 text-sm">سجل دخولك برقم الهاتف للمتابعة</p>
+            <p className="text-slate-800 text-sm">سجل دخولك برقم الهاتف وكلمة المرور للمتابعة</p>
           )}
         </div>
 
@@ -223,6 +189,7 @@ export default function Login() {
                         <span className="text-sm font-bold text-slate-700 border-r border-slate-200 pr-2">+966</span>
                           <input
                             type="text"
+                            autoComplete="tel-national"
                             className="flex-1 h-full bg-transparent border-none focus:outline-none text-sm font-bold tracking-widest text-[#2B2B60] placeholder:text-slate-700"
                             placeholder="5x xxx xxxx"
                             maxLength={11}
@@ -244,35 +211,40 @@ export default function Login() {
                 )}
               />
               
-              {isStaff && (
-                <FormField
-                  control={form.control}
-                  name="password"
-                  render={({ field }) => (
-                    <FormItem className="text-right">
-                      <div className="flex justify-between items-center mb-1">
-                        <Link href="/forgot-password" className="text-[10px] font-bold uppercase tracking-widest text-[#2B2B60] hover:text-[#DFB369]">نسيت كلمة المرور؟</Link>
-                        <FormLabel className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#DFB369]">كلمة المرور</FormLabel>
+              <FormField
+                control={form.control}
+                name="password"
+                render={({ field }) => (
+                  <FormItem className="text-right">
+                    <div className="flex justify-between items-center mb-1">
+                      <Link href="/forgot-password" className="text-[10px] font-bold uppercase tracking-widest text-[#2B2B60] hover:text-[#DFB369]">نسيت كلمة المرور؟</Link>
+                      <FormLabel className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#DFB369]">كلمة المرور</FormLabel>
+                    </div>
+                    <FormControl>
+                      <div className="relative">
+                        <Input
+                          type={showPassword ? "text" : "password"}
+                          placeholder="••••••••"
+                          autoComplete="current-password"
+                          {...field}
+                          className="h-14 bg-[#FFFFFF] border-slate-200 rounded-xl focus-visible:ring-[#DFB369]/40 text-[#2B2B60] pr-12"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="absolute left-2 top-1/2 -translate-y-1/2 h-8 w-8 text-slate-700 hover:text-[#2B2B60] no-default-hover-elevate"
+                          onClick={() => setShowPassword(!showPassword)}
+                          aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </Button>
                       </div>
-                      <FormControl>
-                        <div className="relative">
-                          <Input type={showPassword ? "text" : "password"} placeholder="••••••••" {...field} className="h-14 bg-[#FFFFFF] border-slate-200 rounded-xl focus-visible:ring-[#DFB369]/40 text-[#2B2B60] pr-12" />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="absolute left-2 top-1/2 -translate-y-1/2 h-8 w-8 text-slate-700 hover:text-[#2B2B60] no-default-hover-elevate"
-                            onClick={() => setShowPassword(!showPassword)}
-                          >
-                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </Button>
-                        </div>
-                      </FormControl>
-                      <FormMessage className="text-[10px]" />
-                    </FormItem>
-                  )}
-                />
-              )}
+                    </FormControl>
+                    <FormMessage className="text-[10px]" />
+                  </FormItem>
+                )}
+              />
 
               <Button type="submit" className="w-full h-14 font-bold uppercase tracking-[0.3em] text-xs rounded-xl bg-[#DFB369] text-white hover:bg-[#c89853] border-none transition-all duration-300 shadow-lg shadow-[#DFB369]/20" disabled={isLoggingIn}>
                 {isLoggingIn ? <Loader2 className="animate-spin" /> : "تسجيل الدخول"}

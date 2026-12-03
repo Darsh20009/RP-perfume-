@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/use-auth";
 import { useLanguage } from "@/hooks/use-language";
@@ -34,10 +34,8 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [isStaff, setIsStaff] = useState(false);
   const [socialLoading, setSocialLoading] = useState<"google" | "apple" | null>(null);
 
-  const lastCheckedPhone = useRef<string | null>(null);
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [appleEnabled, setAppleEnabled] = useState(false);
 
@@ -120,8 +118,8 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
   };
 
   const submitForgotReset = async () => {
-    if (forgotNewPassword.length < 6) {
-      toast({ title: "كلمة المرور قصيرة", description: "٦ أحرف على الأقل", variant: "destructive" });
+    if (forgotNewPassword.length < 6 || forgotNewPassword.length > 128) {
+      toast({ title: "كلمة مرور غير صالحة", description: "يجب أن تكون بين 6 و128 حرفاً", variant: "destructive" });
       return;
     }
     setForgotLoading(true);
@@ -157,7 +155,6 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
       setEmail("");
       setPassword("");
       setShowPassword(false);
-      setIsStaff(false);
       setSocialLoading(null);
       resetForgotState();
       return;
@@ -267,21 +264,9 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
     return val;
   };
 
-  useEffect(() => {
-    if (phone.length === 9 && phone !== lastCheckedPhone.current) {
-      lastCheckedPhone.current = phone;
-      fetch(`/api/auth/check-role/${phone}`).then(r => r.ok ? r.json() : null).then(d => {
-        setIsStaff(!!d?.isStaff);
-      }).catch(() => setIsStaff(false));
-    } else if (phone.length < 9) {
-      setIsStaff(false);
-    }
-  }, [phone]);
-
   const handlePhoneLogin = () => {
-    if (phone.length < 9) return;
-    const pw = isStaff ? password : phone;
-    login({ username: phone, password: pw }, {
+    if (phone.length < 9 || password.length < 6) return;
+    login({ username: phone, password }, {
       onSuccess: (userData: any) => {
         onOpenChange(false);
         if (userData?.mustChangePassword) {
@@ -372,7 +357,7 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
             {forgotStep === "verify" && (
               <div className="space-y-3">
                 <p className="text-xs text-gray-700 leading-relaxed">
-                  {tx("لاستعادة حسابك، أكّد هويتك بإحدى الطريقتين:", "To recover your account, verify your identity using one of these methods:")}
+                  {tx("للتأكد من ملكية الحساب، أدخل الاسم الكامل ورقم طلب سابق معًا:", "To confirm account ownership, enter both the full name and a previous order number:")}
                 </p>
                 <div>
                   <label className="text-[10px] font-bold text-[#DFB369] uppercase tracking-widest mb-1 block">{t("fullNameAsAccount")}</label>
@@ -387,7 +372,7 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="flex-1 h-px bg-gray-200" />
-                  <span className="text-[10px] font-bold text-gray-500">{t("or")}</span>
+                  <span className="text-[10px] font-bold text-gray-500">{tx("و", "and")}</span>
                   <div className="flex-1 h-px bg-gray-200" />
                 </div>
                 <div>
@@ -403,10 +388,10 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
                 </div>
                 <button
                   onClick={() => submitForgotVerify({
-                    ...(forgotName.trim() ? { name: forgotName.trim() } : {}),
-                    ...(forgotOrder.trim() ? { orderNumber: forgotOrder.trim() } : {}),
+                    name: forgotName.trim(),
+                    orderNumber: forgotOrder.trim(),
                   })}
-                  disabled={forgotLoading || (!forgotName.trim() && !forgotOrder.trim())}
+                  disabled={forgotLoading || !forgotName.trim() || !forgotOrder.trim()}
                   className="w-full h-12 bg-[#DFB369] text-white rounded-xl font-bold text-sm hover:bg-[#c89853] disabled:opacity-40 flex items-center justify-center"
                   data-testid="button-forgot-verify-identity"
                 >
@@ -423,8 +408,9 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}
-                    value={forgotNewPassword}
-                    onChange={e => setForgotNewPassword(e.target.value)}
+                  value={forgotNewPassword}
+                  onChange={e => setForgotNewPassword(e.target.value.slice(0, 128))}
+                  maxLength={128}
                     onKeyDown={e => { if (e.key === "Enter") submitForgotReset(); }}
                     placeholder="••••••••"
                     className="w-full h-12 bg-[#FFFFFF] border border-gray-200 rounded-xl px-4 pr-12 text-sm text-[#2B2B60] focus:border-[#DFB369] focus:ring-2 focus:ring-[#DFB369]/20 outline-none"
@@ -540,6 +526,7 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
               <span className="text-sm font-bold text-gray-700 border-r border-gray-200 pr-2 ml-2">+966</span>
               <input
                 type="tel"
+                autoComplete="tel-national"
                 value={displayPhone(phone)}
                 onChange={e => setPhone(formatPhone(e.target.value))}
                 onKeyDown={e => { if (e.key === "Enter" && tab === "login") handlePhoneLogin(); }}
@@ -564,14 +551,15 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
             </div>
           )}
 
-          {(isStaff || tab === "register") && (
+          {(tab === "login" || tab === "register") && (
             <div>
               <label className="text-[10px] font-bold text-[#DFB369] uppercase tracking-widest mb-1 block">{t("password")}</label>
               <div className="relative">
                 <input
                   type={showPassword ? "text" : "password"}
                   value={password}
-                  onChange={e => setPassword(e.target.value)}
+                  onChange={e => setPassword(e.target.value.slice(0, 128))}
+                  maxLength={128}
                   onKeyDown={e => {
                     if (e.key === "Enter") {
                       if (tab === "login") handlePhoneLogin();
@@ -579,6 +567,7 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
                     }
                   }}
                   placeholder="••••••••"
+                  autoComplete={tab === "login" ? "current-password" : "new-password"}
                   className="w-full h-12 bg-[#FFFFFF] border border-gray-200 rounded-xl px-4 pr-12 text-sm text-[#2B2B60] focus:border-[#DFB369] focus:ring-2 focus:ring-[#DFB369]/20 outline-none transition-all"
                 />
                 <button
@@ -594,7 +583,7 @@ export function AuthModal({ open, onOpenChange, defaultTab = "login" }: AuthModa
 
           <button
             onClick={tab === "login" ? handlePhoneLogin : handlePhoneRegister}
-            disabled={isLoggingIn || isRegistering || phone.length < 9 || (tab === "register" && (!name.trim() || password.length < 6))}
+            disabled={isLoggingIn || isRegistering || phone.length < 9 || password.length < 6 || (tab === "register" && !name.trim())}
             className="w-full h-12 bg-[#DFB369] text-white rounded-xl font-bold text-sm hover:bg-[#c89853] transition-colors disabled:opacity-40 flex items-center justify-center gap-2 shadow-lg shadow-[#DFB369]/20"
           >
             {(isLoggingIn || isRegistering) ? (

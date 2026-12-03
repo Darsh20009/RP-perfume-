@@ -3,6 +3,7 @@ import type { Server } from "http";
 import { setupAuth } from "./auth";
 import { sanitizeUserForClient } from "./auth-sanitize";
 import { hashPassword } from "./password";
+import { matchesPasswordRecoveryIdentity } from "./password-recovery-policy";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
@@ -147,9 +148,9 @@ const couponLimiter = rateLimit({
   message: { message: "محاولات تحقق من الكوبون كثيرة" },
   standardHeaders: true, legacyHeaders: false,
 });
-const roleCheckLimiter = rateLimit({
+const passwordRecoveryLimiter = rateLimit({
   windowMs: 15 * 60_000, max: 30,
-  message: { message: "محاولات كثيرة، يرجى المحاولة لاحقاً" },
+  message: { message: "محاولات استعادة كثيرة، يرجى الانتظار قبل المحاولة مجدداً" },
   standardHeaders: true, legacyHeaders: false,
 });
 
@@ -489,39 +490,6 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // Public endpoint: check if phone belongs to a staff member (returns minimal info only)
-  app.get("/api/auth/check-role/:phone", roleCheckLimiter, async (req, res) => {
-    try {
-      const { phone } = req.params;
-      let cleanPhone = phone.replace(/\D/g, "");
-      if (cleanPhone.startsWith("966")) cleanPhone = cleanPhone.substring(3);
-      if (cleanPhone.startsWith("0")) cleanPhone = cleanPhone.substring(1);
-
-      if (cleanPhone.length < 8 || cleanPhone.length > 10) {
-        return res.json({ isStaff: false });
-      }
-
-      const user = await UserModel.findOne({
-        $or: [
-          { phone: cleanPhone },
-          { username: cleanPhone },
-          { phone: "0" + cleanPhone },
-          { username: "0" + cleanPhone },
-          { phone: "966" + cleanPhone },
-          { phone: new RegExp(cleanPhone + "$") }
-        ]
-      }).select("role isActive").lean();
-
-      if (!user) return res.json({ isStaff: false });
-
-      const staffRoles = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
-      const isStaff = staffRoles.includes(user.role);
-      res.json({ isStaff });
-    } catch (err) {
-      res.json({ isStaff: false });
-    }
-  });
-
   // Auth setup
   setupAuth(app);
 
@@ -1997,7 +1965,7 @@ ${allUrls.map(u => `  <url>
   const STAFF_ROLES = ["admin", "assistant_manager", "tech_support", "accountant", "legal_consultant", "employee", "support", "cashier"];
 
   // ── Step 1: init ─────────────────────────────────────────────────────────
-  app.post("/api/auth/forgot/init", async (req, res) => {
+  app.post("/api/auth/forgot/init", passwordRecoveryLimiter, async (req, res) => {
     try {
       const { phone } = req.body || {};
       if (!phone) return res.status(400).json({ message: "رقم الجوال مطلوب" });
@@ -2015,7 +1983,7 @@ ${allUrls.map(u => `  <url>
         if (!hasEmail) {
           return res.status(400).json({ message: "حسابك موظف ولا يحتوي بريداً صالحاً — راجع المدير" });
         }
-        const code = String(Math.floor(100000 + Math.random() * 900000));
+        const code = String(crypto.randomInt(100000, 1000000));
         user.passwordResetCode = code;
         user.passwordResetCodeExpires = new Date(Date.now() + 10 * 60 * 1000);
         user.passwordResetAttempts = 0;
@@ -2029,7 +1997,7 @@ ${allUrls.map(u => `  <url>
 
       // Customer with email → OTP path
       if (hasEmail) {
-        const code = String(Math.floor(100000 + Math.random() * 900000));
+        const code = String(crypto.randomInt(100000, 1000000));
         user.passwordResetCode = code;
         user.passwordResetCodeExpires = new Date(Date.now() + 10 * 60 * 1000);
         user.passwordResetAttempts = 0;
@@ -2041,8 +2009,10 @@ ${allUrls.map(u => `  <url>
         return res.json({ method: "otp", masked: maskEmail(user.email), allowVerify: true });
       }
 
-      // Customer without email → verify identity via name OR previous order number
-      return res.json({ method: "verify", prompt: "name_or_order" });
+      // Customer without email → verify identity using the exact name and a previous order number
+      user.passwordResetAttempts = 0;
+      await user.save();
+      return res.json({ method: "verify", prompt: "name_and_order" });
     } catch (err: any) {
       console.error("[Forgot/init] error:", err?.message);
       res.status(500).json({ message: "خطأ في معالجة الطلب" });
@@ -2050,7 +2020,7 @@ ${allUrls.map(u => `  <url>
   });
 
   // ── Step 2: verify (OTP or identity) ─────────────────────────────────────
-  app.post("/api/auth/forgot/verify", async (req, res) => {
+  app.post("/api/auth/forgot/verify", passwordRecoveryLimiter, async (req, res) => {
     try {
       const { phone, code, name, orderNumber } = req.body || {};
       if (!phone) return res.status(400).json({ message: "رقم الجوال مطلوب" });
@@ -2073,32 +2043,22 @@ ${allUrls.map(u => `  <url>
         if (valid) verified = true;
       }
 
-      // Path B: identity (name or previous-order match) — customers only
+      // Path B: identity (exact name AND previous-order match) — customers only
       if (!verified && (name || orderNumber)) {
         if (STAFF_ROLES.includes(user.role)) {
           return res.status(403).json({ message: "الموظفون يستخدمون البريد فقط" });
         }
-        let nameOk = false, orderOk = false;
-        if (name) {
-          const n = String(name).trim().toLowerCase();
-          const userName = String(user.name || "").trim().toLowerCase();
-          // Accept full match OR ≥2 word overlap
-          if (n && userName && (userName === n || n.split(/\s+/).filter(p => userName.includes(p)).length >= 2)) {
-            nameOk = true;
-          }
-        }
-        if (orderNumber) {
+        if (name && orderNumber) {
           const orderId = String(orderNumber).trim();
           const order: any = await OrderModel.findOne({
             userId: String(user._id),
             $or: [
-              { _id: orderId.length === 24 ? orderId : null },
+              ...( /^[a-f0-9]{24}$/i.test(orderId) ? [{ _id: orderId }] : []),
               { orderNumber: orderId },
-            ].filter(Boolean) as any,
+            ],
           }).lean();
-          if (order) orderOk = true;
+          verified = matchesPasswordRecoveryIdentity(name, user.name, !!order);
         }
-        if (nameOk || orderOk) verified = true;
       }
 
       if (!verified) {
@@ -2124,11 +2084,11 @@ ${allUrls.map(u => `  <url>
   });
 
   // ── Step 3: reset ────────────────────────────────────────────────────────
-  app.post("/api/auth/forgot/reset", async (req, res) => {
+  app.post("/api/auth/forgot/reset", passwordRecoveryLimiter, async (req, res) => {
     try {
       const { resetToken, password } = req.body || {};
-      if (!resetToken || !password || String(password).length < 6) {
-        return res.status(400).json({ message: "بيانات غير صالحة (كلمة مرور 6 أحرف على الأقل)" });
+      if (!resetToken || typeof password !== "string" || password.length < 6 || password.length > 128) {
+        return res.status(400).json({ message: "كلمة المرور يجب أن تكون بين 6 و128 حرفاً" });
       }
       const user: any = await UserModel.findOne({
         passwordResetToken: resetToken,
@@ -2153,33 +2113,15 @@ ${allUrls.map(u => `  <url>
     }
   });
 
-  // ── Legacy (kept for backward compatibility) ─────────────────────────────
-  app.post("/api/verify-reset", async (req, res) => {
-    const { phone, name } = req.body || {};
-    if (!phone || !name) return res.status(400).json({ message: "جميع الحقول مطلوبة" });
-    const user: any = await findUserByPhone(phone);
-    if (!user) return res.status(404).json({ message: "المعلومات غير متطابقة" });
-    const userName = String(user.name || "").trim().toLowerCase();
-    const inName = String(name).trim().toLowerCase();
-    if (userName !== inName) return res.status(404).json({ message: "المعلومات غير متطابقة" });
-    res.json({ id: user._id.toString() });
+  // Deprecated password-reset routes were insecure: one disclosed a user ID
+  // after matching only phone/name, and the other changed passwords by ID.
+  // Keep explicit responses so stale clients fail safely instead of falling
+  // back to an unauthenticated reset path.
+  app.post("/api/verify-reset", (_req, res) => {
+    res.status(410).json({ message: "مسار الاستعادة القديم متوقف؛ استخدم استعادة كلمة المرور" });
   });
-  app.post("/api/reset-password", async (req, res) => {
-    const { id, password } = req.body || {};
-    if (!id || !password) return res.status(400).json({ message: "بيانات غير مكتملة" });
-    try {
-      const { scrypt, randomBytes } = await import("crypto");
-      const { promisify } = await import("util");
-      const scryptAsync = promisify(scrypt);
-      const salt = randomBytes(16).toString("hex");
-      const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-      const hashedPassword = `${buffer.toString("hex")}.${salt}`;
-      const result = await UserModel.findByIdAndUpdate(id, { password: hashedPassword, mustChangePassword: false }, { new: true });
-      if (!result) return res.status(404).send("المستخدم غير موجود");
-      res.json({ message: "تم تحديث كلمة المرور بنجاح" });
-    } catch (err: any) {
-      res.status(500).send("فشل تحديث كلمة المرور");
-    }
+  app.post("/api/reset-password", (_req, res) => {
+    res.status(410).json({ message: "مسار تغيير كلمة المرور القديم متوقف؛ استخدم استعادة كلمة المرور" });
   });
 
   // ─── Admin Email Testing ────────────────────────────────────────────────

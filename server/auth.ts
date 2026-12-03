@@ -11,6 +11,7 @@ import { UserModel } from "./models";
 import { sendWelcomeEmail } from "./email";
 import { sanitizeUserForClient, saveSessionBeforeResponse } from "./auth-sanitize";
 import rateLimit from "express-rate-limit";
+import { hashPassword, isPasswordHash, verifyPassword } from "./password";
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -41,6 +42,28 @@ const dashboardRoles = [
   "support",
   "cashier",
 ] as const;
+
+async function verifyAndUpgradeUserPassword(user: any, candidate: unknown): Promise<boolean> {
+  if (
+    typeof candidate !== "string" ||
+    candidate.length < 6 ||
+    candidate.length > 128 ||
+    !(await verifyPassword(candidate, user?.password))
+  ) {
+    return false;
+  }
+
+  if (!isPasswordHash(user.password) && user._id) {
+    const upgradedHash = await hashPassword(candidate);
+    await UserModel.updateOne(
+      { _id: user._id, password: user.password },
+      { $set: { password: upgradedHash } },
+    );
+    user.password = upgradedHash;
+  }
+
+  return true;
+}
 
 export function setupAuth(app: Express) {
   let sessionSecret = process.env.SESSION_SECRET;
@@ -125,38 +148,15 @@ export function setupAuth(app: Express) {
           return done(null, false, { message: "هذا الحساب معطل حالياً" });
         }
 
-        const isStaffOrAdmin = user ? dashboardRoles.includes(user.role as typeof dashboardRoles[number]) : false;
-
-        if (isStaffOrAdmin) {
-          if (!user || (user as any).isActive === false) {
-            return done(null, false, { message: "الحساب غير مفعل أو البيانات غير صحيحة" });
-          }
-
-          if (!password || password === "undefined" || password === "") {
-            return done(null, false, { message: "كلمة المرور مطلوبة لهذا الحساب" });
-          }
-
-          if (user.password && user.password !== "") {
-            const parts = user.password.split(".");
-            if (parts.length === 2) {
-              const [hashedPassword, salt] = parts;
-              const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-              const storedHash = Buffer.from(hashedPassword, "hex");
-              if (storedHash.length === buffer.length && timingSafeEqual(storedHash, buffer)) {
-                return done(null, user);
-              }
-            } else if (user.password === password) {
-              // Legacy plain text support only
-              return done(null, user);
-            }
-            return done(null, false, { message: "كلمة المرور غير صحيحة" });
-          }
-
-          return done(null, false, { message: "لم يتم تعيين كلمة مرور لهذا الحساب" });
-        }
-
         if (!user) {
           return done(null, false, { message: "الحساب غير موجود، يرجى إنشاء حساب جديد" });
+        }
+
+        if (!password || password === "undefined") {
+          return done(null, false, { message: "كلمة المرور مطلوبة" });
+        }
+        if (!(await verifyAndUpgradeUserPassword(user, password))) {
+          return done(null, false, { message: "كلمة المرور غير صحيحة" });
         }
 
         return done(null, user);
@@ -313,37 +313,15 @@ export function setupAuth(app: Express) {
         return res.status(403).send("هذا الحساب معطل حالياً");
       }
 
-      const isStaffRole = user && dashboardRoles.includes(user.role as typeof dashboardRoles[number]);
-
-      if (isStaffRole) {
-        if (!password || password === "undefined") {
-          return res.status(401).send("كلمة المرور مطلوبة");
-        }
-
-        if (user.password && user.password !== "") {
-          const parts = user.password.split(".");
-          if (parts.length === 2) {
-            const [hashedPassword, salt] = parts;
-            const buffer = (await scryptAsync(password, salt, 64)) as Buffer;
-            const storedHash = Buffer.from(hashedPassword, "hex");
-            if (storedHash.length !== buffer.length || !timingSafeEqual(storedHash, buffer)) {
-              // Legacy plain text fallback only (no hardcoded passwords)
-              if (user.password !== password) {
-                return res.status(401).send("كلمة المرور غير صحيحة");
-              }
-            }
-          } else if (user.password !== password) {
-            return res.status(401).send("كلمة المرور غير صحيحة");
-          }
-        } else {
-          return res.status(401).send("لم يتم تعيين كلمة مرور لهذا الحساب");
-        }
-      } else if (!user) {
+      if (!user) {
         return res.status(401).send("الحساب غير موجود، يرجى إنشاء حساب جديد");
       }
 
-      if (!user) {
-        return res.status(500).send("خطأ في النظام");
+      if (typeof password !== "string" || password.length < 6 || password.length > 128) {
+        return res.status(401).send("كلمة المرور غير صحيحة أو غير مكتملة");
+      }
+      if (!(await verifyAndUpgradeUserPassword(user, password))) {
+        return res.status(401).send("كلمة المرور غير صحيحة");
       }
 
       const userToLogin = {
