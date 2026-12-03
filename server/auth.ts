@@ -78,6 +78,19 @@ export function setupAuth(app: Express) {
   }
 
   const mongoUri = process.env.MONGODB_URI;
+  const sessionStore = mongoUri
+    ? MongoStore.create({
+        mongoUrl: mongoUri,
+        collectionName: "sessions",
+        ttl: 30 * 24 * 60 * 60,
+        autoRemove: "native",
+        touchAfter: 60,
+        stringify: false,
+      })
+    : undefined;
+  sessionStore?.on("error", (error) => {
+    console.error("[AUTH] Session store error:", error?.message || "unknown error");
+  });
 
   // Production is served over HTTPS. The Replit development preview can be
   // proxied to the browser as plain HTTP (127.0.0.1), so forcing a Secure
@@ -98,17 +111,7 @@ export function setupAuth(app: Express) {
       secure: useSecureCookie,
       path: "/",
     },
-    store: mongoUri
-      ? MongoStore.create({
-          mongoUrl: mongoUri,
-          dbName: "rfperfume",
-          collectionName: "sessions",
-          ttl: 30 * 24 * 60 * 60, // 30 days
-          autoRemove: "native",
-          touchAfter: 60, // throttle write-on-read so rolling sessions don't hammer Mongo
-          stringify: false,
-        })
-      : undefined,
+    store: sessionStore,
   };
 
   // Trust the proxy in production so secure cookies flow through HTTPS proxies.

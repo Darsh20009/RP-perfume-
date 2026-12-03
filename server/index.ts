@@ -119,7 +119,13 @@ process.on('uncaughtException', (err: any) => {
 
   // ─── WebSocket Server ──────────────────────────────────────────────────────
   // Attach WS on /ws path so it doesn't interfere with Vite's HMR websocket
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+  const wss = new WebSocketServer({ noServer: true });
+  httpServer.on("upgrade", (request, socket, head) => {
+    if (request.url?.split("?")[0] !== "/ws") return;
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit("connection", ws, request);
+    });
+  });
   wss.on("connection", (ws, req) => {
     // Client must send { type: "auth", userId: "..." } within 3s
     let authTimeout = setTimeout(() => ws.terminate(), 3000);

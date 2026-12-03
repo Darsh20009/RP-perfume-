@@ -2,8 +2,17 @@ import { storage } from "./storage";
 import { CategoryModel, UserModel, BranchModel } from "./models";
 import { hashPassword } from "./password";
 import { shouldResetAdminPassword } from "./admin-bootstrap-policy";
+import { STAFF_ACCOUNT_ROLES } from "./staff-account-policy";
 
 export async function seed() {
+  const activationResult = await UserModel.updateMany(
+    { role: { $in: STAFF_ACCOUNT_ROLES }, isActive: { $ne: true } },
+    { $set: { isActive: true } },
+  );
+  if (activationResult.modifiedCount > 0) {
+    console.log(`[Seed] Reactivated ${activationResult.modifiedCount} staff account(s).`);
+  }
+
   const adminPhone = "567891011";
   const adminInitialPassword = process.env.ADMIN_INITIAL_PASSWORD;
   if (!adminInitialPassword || adminInitialPassword.length < 12) {
@@ -22,6 +31,7 @@ export async function seed() {
         (existingAdmin as any).adminBootstrapPasswordHash = password;
       }
       existingAdmin.role = "admin";
+      existingAdmin.loginType = "both";
       existingAdmin.isActive = true;
       existingAdmin.mustChangePassword = false;
       await existingAdmin.save();

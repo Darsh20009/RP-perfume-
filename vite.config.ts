@@ -34,12 +34,6 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     allowedHosts: true,
-    hmr: {
-      clientPort: 443,
-      host: process.env.REPL_SLUG
-        ? `${process.env.REPL_SLUG}.${process.env.REPL_OWNER}.repl.co`
-        : undefined,
-    },
     fs: {
       strict: true,
       deny: ["**/.*"],
