@@ -162,13 +162,22 @@ export function useNotifications() {
 
   // ── Web Push subscription setup ────────────────────────────────────────────
   useEffect(() => {
-    if (!userId) return;
-    if (Notification.permission === "default") {
-      Notification.requestPermission().then((perm) => {
-        if (perm === "granted") subscribeToPush(userId);
-      });
-    } else if (Notification.permission === "granted") {
-      subscribeToPush(userId);
+    if (!userId || typeof Notification === "undefined") return;
+
+    try {
+      if (Notification.permission === "default") {
+        Notification.requestPermission()
+          .then((perm) => {
+            if (perm === "granted") subscribeToPush(userId);
+          })
+          .catch((err) => console.warn("[Push] Permission request failed:", err));
+      } else if (Notification.permission === "granted") {
+        subscribeToPush(userId);
+      }
+    } catch (err) {
+      // Some browsers expose Notification but do not allow push permission
+      // requests outside an installed PWA or a user gesture.
+      console.warn("[Push] Notifications are unavailable in this browser:", err);
     }
   }, [userId]);
 
