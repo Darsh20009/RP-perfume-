@@ -93,6 +93,9 @@ export function setupAuth(app: Express) {
         message: "تم إيقاف تسجيل الدخول وحسابات المستخدمين في وضع منع الكوكيز.",
       });
     }
+    if (req.path === "/api/user" && req.method === "GET") {
+      return res.json(null);
+    }
 
     next();
   });

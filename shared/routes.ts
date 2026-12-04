@@ -51,7 +51,7 @@ export const api = {
       method: 'GET' as const,
       path: '/api/user',
       responses: {
-        200: z.custom<User>(),
+        200: z.custom<User>().nullable(),
         401: errorSchemas.unauthorized,
       },
     },
