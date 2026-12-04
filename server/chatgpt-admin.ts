@@ -66,7 +66,7 @@ shared/routes.ts                  — API endpoints constants
 2. استخدم \`lean()\` للقراءة فقط في Mongoose
 3. العمليات الحساسة (مخزون/طلبات) → atomic operations
 4. كل API يحتاج \`requireAuth\` + \`requireAdmin\`
-5. Session cookies: SameSite=None للـ Replit preview
+5. وضع منع الكوكيز الحالي: تسجيل الدخول والتسجيل وOAuth متوقفة؛ لا تستخدم جلسات أو Cookies ولا تدّعِ أن ميزات الحسابات المحمية تعمل.
 6. الذكاء الاصطناعي يمر عبر \`server/groq.ts\` → \`server/kimi.ts\`
 ${stats}
 ## تعليمات
