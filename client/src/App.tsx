@@ -75,7 +75,10 @@ function LazyFallback() {
   );
 }
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error?: Error }> {
+class ErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; error?: Error; componentStack?: string }
+> {
   constructor(props: { children: ReactNode }) {
     super(props);
     this.state = { hasError: false };
@@ -85,6 +88,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
   }
   componentDidCatch(error: Error, info: any) {
     console.error("[ErrorBoundary] Caught error:", error.message, "\nStack:", error.stack, "\nInfo:", info?.componentStack);
+    this.setState({ componentStack: info?.componentStack || "" });
   }
   render() {
     if (this.state.hasError) {
@@ -97,6 +101,14 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
             <pre className="text-left text-xs text-red-600 bg-red-50 border border-red-200 rounded p-4 mb-4 max-w-2xl overflow-auto text-wrap">
               {this.state.error.message}{"\n"}{this.state.error.stack}
             </pre>
+          )}
+          {!isDev && this.state.componentStack && (
+            <details className="text-right text-xs text-slate-500 mb-4 max-w-2xl w-full">
+              <summary className="cursor-pointer">تفاصيل تساعد على تحديد سبب الخطأ</summary>
+              <pre dir="ltr" className="mt-2 p-3 max-h-48 overflow-auto rounded bg-slate-100 text-left text-[10px]">
+                {this.state.componentStack}
+              </pre>
+            </details>
           )}
           <button
             onClick={() => { this.setState({ hasError: false }); window.location.reload(); }}
