@@ -1,7 +1,8 @@
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
 import express, { type Express } from "express";
-import type {} from "express-session";
+import session from "express-session";
+import MongoStore from "connect-mongo";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { storage } from "./storage";
@@ -66,37 +67,63 @@ async function verifyAndUpgradeUserPassword(user: any, candidate: unknown): Prom
 }
 
 export function setupAuth(app: Express) {
+  let sessionSecret = process.env.SESSION_SECRET;
+  if (!sessionSecret || sessionSecret.length < 32) {
+    if (process.env.NODE_ENV === "production") {
+      console.error("[FATAL] SESSION_SECRET env var must be set and at least 32 characters in production");
+      process.exit(1);
+    }
+    sessionSecret = randomBytes(32).toString("hex");
+    console.warn("[AUTH] SESSION_SECRET not set — using a random secret (sessions will reset on restart)");
+  }
+
+  const mongoUri = process.env.MONGODB_URI;
+  const sessionStore = mongoUri
+    ? MongoStore.create({
+        mongoUrl: mongoUri,
+        collectionName: "sessions",
+        ttl: 30 * 24 * 60 * 60,
+        autoRemove: "native",
+        touchAfter: 60,
+        stringify: false,
+      })
+    : undefined;
+  sessionStore?.on("error", (error) => {
+    console.error("[AUTH] Session store error:", error?.message || "unknown error");
+  });
+
   const isProd = process.env.NODE_ENV === "production";
+  const sessionSettings: session.SessionOptions = {
+    name: "rf.sid",
+    secret: sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    rolling: true,
+    cookie: {
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+      httpOnly: true,
+      sameSite: isProd ? "none" : "lax",
+      secure: isProd,
+      path: "/",
+    },
+    store: sessionStore,
+  };
+
+  if (isProd) {
+    app.set("trust proxy", 1);
+  }
+
+  app.use(session(sessionSettings));
   app.use(passport.initialize());
+  app.use(passport.session());
   app.use((req, res, next) => {
     const cookies = (req.headers.cookie || "")
       .split(";")
       .map((cookie) => cookie.trim().split("=", 1)[0]);
 
-    if (cookies.includes("rf.sid")) {
-      res.clearCookie("rf.sid", {
-        path: "/",
-        httpOnly: true,
-        sameSite: isProd ? "none" : "lax",
-        secure: isProd,
-      });
-    }
     if (cookies.includes("sidebar_state")) {
       res.clearCookie("sidebar_state", { path: "/" });
     }
-
-    if (req.path.startsWith("/api/auth/")) {
-      if (req.path === "/api/auth/google/init" || req.path === "/api/auth/apple/init") {
-        return res.json({ enabled: false });
-      }
-      return res.status(403).json({
-        message: "تم إيقاف تسجيل الدخول وحسابات المستخدمين في وضع منع الكوكيز.",
-      });
-    }
-    if (req.path === "/api/user" && req.method === "GET") {
-      return res.json(null);
-    }
-
     next();
   });
 
@@ -440,8 +467,12 @@ export function setupAuth(app: Express) {
   });
 
   app.get("/api/user", (req, res) => {
-    if (!req.isAuthenticated()) return res.sendStatus(401);
-    res.json(sanitizeUserForClient(req.user));
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.type("application/json");
+    const body = req.isAuthenticated()
+      ? sanitizeUserForClient(req.user)
+      : null;
+    res.status(200).end(JSON.stringify(body));
   });
 
   app.get("/api/auth/google/init", (req, res) => {

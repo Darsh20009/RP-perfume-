@@ -86,7 +86,7 @@ npm run start     # Production server
 -   Multi-language support (Arabic-first, RTL).
 -   Multiple payment integrations (STC Pay, Tabby, Tamara, Apple Pay, Paymob).
 -   Abandoned cart recovery system with email notifications and admin tools.
--   Social media pixel settings remain available to administrators, but third-party tracking scripts are disabled in the cookie-free mode.
+-   Social media pixel settings remain available to administrators, but third-party tracking scripts are disabled; the only app cookie is the authentication session.
 -   Order cancellation with auto-refunds and stock restoration.
 -   ZATCA-compliant QR code and emailed tax invoices for paid orders.
 -   Dynamic header navigation based on custom pages.
@@ -108,7 +108,7 @@ npm run start     # Production server
 -   **Paymob Integration:** The in-app Paymob checkout relies on polling the backend for order status. Ensure backend stability for a smooth user experience during payment.
 -   **Invoice Generation:** The ZATCA invoice generation is critical. Any issues here will affect customer records and compliance.
 -   **Deployment run command:** Production build outputs to `dist/index.js` (ESM format). Run with `node ./dist/index.js`.
--   **Cookie-free mode:** Authentication, registration, OAuth, and protected account operations are intentionally disabled. The app expires its own old session/sidebar cookies and does not load third-party marketing pixels. Re-enable a secure cookie-free authentication design before restoring protected account features.
+-   **Authentication cookies:** Login uses only the `HttpOnly` `rf.sid` session cookie (`Secure` in production). Sidebar-state and third-party marketing tracking cookies/scripts are disabled.
 
 ## Pointers
 

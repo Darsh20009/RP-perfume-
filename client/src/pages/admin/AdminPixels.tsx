@@ -146,7 +146,7 @@ export default function AdminPixels() {
   return (
     <div className="space-y-6 p-1" dir="rtl">
       <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-900">
-        تم إيقاف تحميل بيكسلات التتبّع الخارجية في وضع منع الكوكيز. الإعدادات المحفوظة لا ترسل بيانات للمنصات.
+        بيكسلات التتبّع الخارجية متوقفة؛ لا يتم إرسال بيانات إلى منصات الإعلانات.
       </div>
       {/* Header */}
       <div className="flex items-center justify-between">
